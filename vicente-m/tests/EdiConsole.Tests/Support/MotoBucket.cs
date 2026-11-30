@@ -28,6 +28,12 @@ internal sealed class MotoBucket : IAsyncDisposable
 
     public string Name { get; }
 
+    /// <summary>
+    /// The client for this bucket, signed with the test's dummy credentials. The end-to-end test gives it to the app's
+    /// services in place of the app's own client, whose credentials would depend on the machine.
+    /// </summary>
+    public IAmazonS3 Client => _client;
+
     /// <summary>Creates the bucket. Fails first, with a clear message, if moto isn't running.</summary>
     public static async Task<MotoBucket> CreateAsync()
     {
@@ -112,7 +118,7 @@ internal sealed class MotoBucket : IAsyncDisposable
         {
             throw new InvalidOperationException(
                 $"moto isn't running on {Endpoint}. Start it with: moto_server -p 5001 " +
-                "(install it with: pip install \"moto[server]>=5.0.0,<6.0.0\"), then run the Moto tests again.", ex);
+                "(install it with: pip install \"moto[server]>=5.0.0,<6.0.0\"), then run the tests again.", ex);
         }
     }
 

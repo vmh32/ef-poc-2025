@@ -65,7 +65,8 @@ public sealed class S3FileSource(IAmazonS3 s3, IOptions<S3SourceOptions> s3Optio
     }
 
     /// <summary>
-    /// Downloads the object into memory, so the caller gets a seekable stream. The caller disposes it.
+    /// Downloads the whole object into memory and returns it as a stream, which the caller disposes. The copy lets this
+    /// method release the HTTP response before it returns, so the caller never holds a connection open.
     /// </summary>
     /// <exception cref="ArgumentException">The file's address is not an s3:// address in this source's bucket.</exception>
     /// <exception cref="AmazonS3Exception">The object is gone (NoSuchKey) or the request failed.</exception>

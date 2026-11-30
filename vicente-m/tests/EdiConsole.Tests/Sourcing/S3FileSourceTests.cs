@@ -91,7 +91,7 @@ public sealed class S3FileSourceTests
     {
         var s3 = new Mock<IAmazonS3>();
         s3.Setup(client => client.ListObjectsV2Async(It.IsAny<ListObjectsV2Request>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Page(false, null));
+            .ReturnsAsync(new ListObjectsV2Response { IsTruncated = false });   // as the SDK returns an empty listing: S3Objects null, not empty
 
         Assert.Empty(await CreateSource(s3).ListFilesAsync());
     }
