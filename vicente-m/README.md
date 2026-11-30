@@ -65,6 +65,11 @@ Each file ends with one outcome:
 All or nothing: one problem anywhere in a file rejects the whole file. A second run over the same folder reports every
 file as `Duplicate`.
 
+The exit code is 1 when a startup check fails, a file can't be processed (`FAILED`), or the list of files can't be
+read; otherwise it's 0, even when files are rejected. Ctrl+C stops a run cleanly: the file in progress is saved whole
+or not at all, the app prints `Cancelled.`, and the exit code is 130. Run again to process the rest: the files already
+done come back as `Duplicate`.
+
 ### Using another folder
 
 A relative path is resolved against the folder you run the command from; an absolute path works anywhere.

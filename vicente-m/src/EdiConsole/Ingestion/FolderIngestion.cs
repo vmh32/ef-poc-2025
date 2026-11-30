@@ -16,6 +16,12 @@ namespace EdiConsole.Ingestion;
 /// deleted bucket, a dropped connection), the run stops: that's reported too, and the summary says so.
 /// </para>
 /// <para>
+/// A cancellation is neither: once <c>cancellationToken</c> is cancelled, any exception passes through to the caller,
+/// unreported. The catch blocks test the token, not the exception type, because a timeout can also surface as an
+/// <see cref="OperationCanceledException"/> (<see cref="HttpClient"/> throws a <see cref="TaskCanceledException"/>)
+/// when nobody cancelled, and that's still a failure to report.
+/// </para>
+/// <para>
 /// Two outputs: the run report goes to <c>output</c> (the console's stdout), and the logs go to the
 /// <see cref="ILogger"/> (stderr, see appsettings.json). Logs carry codes, counts and file names, never claim data.
 /// </para>
@@ -48,7 +54,7 @@ public sealed class FolderIngestion(
                     break;
                 file = files.Current;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)   // the list can't be read: no file can follow
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)   // the list can't be read: no file can follow
             {
                 listingFailed = true;
                 output.WriteLine($"Listing {description} failed: {ex.GetType().Name}: {ex.Message}");
@@ -75,7 +81,7 @@ public sealed class FolderIngestion(
                 output.WriteLine($"  {file.Name,-40} {result.Outcome,-10} {detail}");
                 logger.FileDone(file.Name, result.Outcome, result.ClaimCount, result.ErrorCount, ElapsedMs(started));
             }
-            catch (Exception ex)                                // one file failing (e.g. I/O, database) mustn't stop the others
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)   // one file failing (e.g. I/O, database) mustn't stop the others
             {
                 failed++;
                 output.WriteLine($"  {file.Name,-40} {"FAILED",-10} {ex.GetType().Name}: {ex.Message}");
