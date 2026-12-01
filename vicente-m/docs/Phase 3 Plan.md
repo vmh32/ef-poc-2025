@@ -23,6 +23,78 @@ it in two ways:
 our checks runs once the level reaches its own. Keeping SNIP 5–7 out of `IsValid` means that a 999 built from it, if
 we ever send one, carries SNIP 1–4 only; claim-level findings belong in a 277.
 
+## The flow and our rules
+
+```
+For each file
+ ├─ A. Envelope, once per file (step 1)
+ │     ├─ EdiFabric's reader reads the whole file; its ISA, GS, GE and IEA are kept
+ │     ├─ ISA.Validate() / GS.Validate() with HIPAA's lists, plus the partner's envelope values
+ │     └─ envelope rules: trailers and counts · ST02 unique in its group · ST03 = GS08
+ │     a bad envelope stops the file here by default (StopOnEnvelopeIssues = true)
+ │
+ └─ B. Transaction, once per transaction
+       ├─ 1. IsValid at min(level, 4)     ST…SE only: EdiFabric's SNIP 1–4, no lists of ours
+       ├─ 2. gate: a structural error?    yes → skip the rules that compare values
+       └─ 3. transaction rules, each at its SNIP level and above:
+               SNIP 4   SBR02 18 → NM102 1 and DMG · NM102 1 → NM109 · SV107 → HI
+               SNIP 5   place of service · ICD-10-CM · HCPCS      one value against a list: never skipped
+               SNIP 7   a partner's lists                          one value against a list: never skipped
+               policy   billing NPI required                       at every level
+```
+
+Every rule of ours has the same shape. A transaction rule receives the transaction and its envelope; an envelope rule
+receives the reader's envelope instead (`IValidationRule<Interchange>`: the ISA, each group's GS, ST02 and ST03 and GE,
+and the IEA).
+
+```csharp
+public interface IValidationRule<in TInput>
+{
+    byte? SnipLevel { get; }                       // 1–7; null = policy, which runs at every level
+    bool SkipOnStructuralError => true;            // the gate; false for one value against a list
+    IEnumerable<ValidationIssue> Check(TInput input);
+}
+
+public sealed record TransactionContext(TS837P Transaction, ISA Isa, GS Gs);
+```
+
+A simple rule, from step 3:
+
+```csharp
+// SNIP 4: a subscriber who is a person (NM102 = 1) needs a member ID (NM109).
+public sealed class SubscriberIdRequiredRule : IValidationRule<TransactionContext>
+{
+    public byte? SnipLevel => 4;
+
+    public IEnumerable<ValidationIssue> Check(TransactionContext context)
+    {
+        foreach (var billingProvider in context.Transaction.Loop2000A)
+        foreach (var subscriber in billingProvider.Loop2000B)
+        {
+            var nm1 = subscriber.AllNM1.Loop2010BA.NM1_SubscriberName;
+            if (nm1.EntityTypeQualifier_02 == "1" && string.IsNullOrEmpty(nm1.ResponseContactIdentifier_09))
+                yield return new ValidationIssue
+                {
+                    TransactionSetControlNumber = context.Transaction.ST.TransactionSetControlNumber_02,
+                    Segment = "NM1", LoopId = "2010BA", ElementPosition = 9,   // no SegmentPosition: not recorded
+                    Code = "SubscriberIdMissing",
+                    Message = $"Subscriber HL {subscriber.HL_SubscriberHierarchicalLevel.HierarchicalIDNumber_01}: " +
+                              "NM109 (member ID) is required when NM102 = 1 (a person).",
+                };
+        }
+    }
+}
+```
+
+Each rule is registered in DI with one line, and its validator runs every registered rule:
+
+```csharp
+services.AddSingleton<IValidationRule<TransactionContext>, SubscriberIdRequiredRule>();
+```
+
+A rule that checks one value against a list differs in two ways: it sets `SkipOnStructuralError => false`, and it gets
+its list through its constructor (for example, CMS's place-of-service codes).
+
 ## Steps
 
 Each step is exercised against the samples and comes with its tests and docs.
@@ -33,8 +105,8 @@ Each step is exercised against the samples and comes with its tests and docs.
    - `ISA/GS.Validate()` with HIPAA's code lists.
    - Our comparisons: the trailers and counts, ST02 unique in its group, ST03 = GS08.
    - `Ingestion:StopOnEnvelopeIssues` (default `true`).
-2. **Rule mechanism.** `IValidationRule<T>`, run after `IsValid`, behind the gate under "Decided". Every rule of ours
-   uses it: SNIP 4, 5 and 7, and policy.
+2. **Rule mechanism:** `IValidationRule<T>`, as in "The flow and our rules". Every rule of ours uses it: the envelope's
+   comparisons, SNIP 4, 5 and 7, and policy.
 3. **SNIP 4 rules.**
    - SBR02 = `18` requires subscriber NM102 = `1`, and the subscriber's DMG.
    - Subscriber NM102 = `1` requires NM109.
