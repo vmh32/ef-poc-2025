@@ -36,64 +36,148 @@ For each file
  └─ B. Transaction, once per transaction
        ├─ 1. IsValid at min(level, 4)     ST…SE only: EdiFabric's SNIP 1–4, no lists of ours
        ├─ 2. gate: a structural error?    yes → skip the rules that compare values
-       └─ 3. transaction rules, each at its SNIP level and above:
-               SNIP 4   SBR02 18 → NM102 1 and DMG · NM102 1 → NM109 · SV107 → HI
-               SNIP 5   place of service · ICD-10-CM · HCPCS      one value against a list: never skipped
-               SNIP 7   a partner's lists                          one value against a list: never skipped
-               policy   billing NPI required                       at every level
+       └─ 3. one walk through the transaction, running each rule at its level (below)
 ```
 
-Every rule of ours has the same shape. A transaction rule receives the transaction and its envelope; an envelope rule
-receives the reader's envelope instead (`IValidationRule<Interchange>`: the ISA, each group's GS, ST02 and ST03 and GE,
-and the IEA).
+### The walk
+
+The validator walks each transaction once, with nested loops that follow the 837P. At each level it builds a
+**scope**: the loop it's in, plus a link to the level above (`Parent`). Then it runs the rules registered for that
+scope:
+
+```
+the transaction                      → TransactionScope: no rule planned yet
+ └─ each billing provider (2000A)    → BillingProviderScope: billing NPI required (policy)
+     └─ each subscriber (2000B)      → SubscriberScope: SBR02 18 → NM102 1 and DMG · NM102 1 → NM109
+         └─ each claim (2300)        → ClaimScope: place of service (CLM05-1) · ICD-10-CM (HI)
+             └─ each line (2400)     → ServiceLineScope: SV107 → HI · place of service (SV105) · HCPCS (SV101-2)
+```
+
+- **Rules never loop over the transaction.** A rule gets one scope, and climbs up through `Parent` when it needs a
+  higher level: the SV107 rule reads its claim's HI that way.
+- **Claims sit in two places:** under the subscriber, or under a dependent (2000C). The walk visits both, so no rule
+  has to remember.
+- **The level and the gate are checked once per transaction**, before the walk, for each scope's rules.
+- **A partner's list runs at the level of its element**, for example SBR09 at the subscriber.
+
+The envelope works the same way, with two scopes: the interchange (ISA…IEA) and each group (GS…GE).
+
+### A rule
 
 ```csharp
-public interface IValidationRule<in TInput>
+public interface IValidationRule<in TScope>
 {
     byte? SnipLevel { get; }                       // 1–7; null = policy, which runs at every level
     bool SkipOnStructuralError => true;            // the gate; false for one value against a list
-    IEnumerable<ValidationIssue> Check(TInput input);
+    IEnumerable<ValidationIssue> Check(TScope scope);
 }
 
-public sealed record TransactionContext(TS837P Transaction, ISA Isa, GS Gs);
+// One scope per level: the object at that level (Loop), its parent, and shortcuts to the levels above.
+public sealed record TransactionScope(TS837P Loop, ISA Isa, GS Gs);
+public sealed record BillingProviderScope(TransactionScope Parent, Loop_2000A_837P Loop)
+{
+    public TransactionScope Transaction => Parent;
+}
+public sealed record SubscriberScope(BillingProviderScope Parent, Loop_2000B_837P Loop)
+{
+    public TransactionScope Transaction => Parent.Transaction;
+}
+// Patient: the dependent (2000C) the claim is for; null when the subscriber is the patient.
+public sealed record ClaimScope(SubscriberScope Parent, Loop_2000C_837P? Patient, Loop_2300_837P Loop)
+{
+    public SubscriberScope Subscriber => Parent;
+    public TransactionScope Transaction => Parent.Transaction;
+}
+public sealed record ServiceLineScope(ClaimScope Parent, Loop_2400_837P Loop)
+{
+    public ClaimScope Claim => Parent;
+    public SubscriberScope Subscriber => Parent.Subscriber;
+    public TransactionScope Transaction => Parent.Transaction;
+}
 ```
 
-A simple rule, from step 3:
+A simple rule, from step 3. It has no loop: it checks the one subscriber it's given.
 
 ```csharp
 // SNIP 4: a subscriber who is a person (NM102 = 1) needs a member ID (NM109).
-public sealed class SubscriberIdRequiredRule : IValidationRule<TransactionContext>
+public sealed class SubscriberIdRequiredRule : IValidationRule<SubscriberScope>
 {
     public byte? SnipLevel => 4;
 
-    public IEnumerable<ValidationIssue> Check(TransactionContext context)
+    public IEnumerable<ValidationIssue> Check(SubscriberScope scope)
     {
-        foreach (var billingProvider in context.Transaction.Loop2000A)
-        foreach (var subscriber in billingProvider.Loop2000B)
-        {
-            var nm1 = subscriber.AllNM1.Loop2010BA.NM1_SubscriberName;
-            if (nm1.EntityTypeQualifier_02 == "1" && string.IsNullOrEmpty(nm1.ResponseContactIdentifier_09))
-                yield return new ValidationIssue
-                {
-                    TransactionSetControlNumber = context.Transaction.ST.TransactionSetControlNumber_02,
-                    Segment = "NM1", LoopId = "2010BA", ElementPosition = 9,   // no SegmentPosition: not recorded
-                    Code = "SubscriberIdMissing",
-                    Message = $"Subscriber HL {subscriber.HL_SubscriberHierarchicalLevel.HierarchicalIDNumber_01}: " +
-                              "NM109 (member ID) is required when NM102 = 1 (a person).",
-                };
-        }
+        var nm1 = scope.Loop.AllNM1.Loop2010BA.NM1_SubscriberName;
+        if (nm1.EntityTypeQualifier_02 == "1" && string.IsNullOrEmpty(nm1.ResponseContactIdentifier_09))
+            yield return scope.Issue("NM1", "2010BA", 9, "SubscriberIdMissing",
+                "NM109 (member ID) is required when NM102 = 1 (a person).");
     }
 }
 ```
 
-Each rule is registered in DI with one line, and its validator runs every registered rule:
+`scope.Issue(...)` is a small helper every scope has. It adds what every row needs: ST02, and where we are (for
+example "Subscriber HL 2").
+
+**How a rule reaches other data.** Data from the file starts at the rule's scope; everything else comes through its
+constructor:
+
+| A rule needs | It uses | Example |
+|---|---|---|
+| Its own level | `scope.Loop` | the subscriber rule above reads its NM1 |
+| Something inside its level | `scope.Loop`, going down | a claim rule reads its lines, when the check is about the claim as a whole |
+| A level above | the shortcuts `scope.Claim`, `scope.Subscriber`, `scope.Transaction` (built on `Parent`) | the SV107 rule below reads its claim's HI |
+| The envelope (sender, version) | `scope.Transaction.Isa` and `.Gs` | a partner rule checks who sent the file |
+| A sibling, such as another claim | nothing: the rule belongs one level up, where it can loop | "CLM01 unique in a transaction" would be a transaction rule |
+| Code lists, partner settings, history | its constructor (DI) | `PlaceOfServiceRule(ICodeSets codeSets)` |
+
+**Rule of thumb:** if a rule keeps reaching sideways, it sits at the wrong level; move it up one scope.
+
+Context that isn't a level of its own, such as the dependent (2000C) a claim is for, is passed in by the walk:
+`ClaimScope.Patient`.
+
+A rule that climbs, also from step 3. It runs once per service line, and reads its claim's diagnoses through
+`scope.Claim`:
 
 ```csharp
-services.AddSingleton<IValidationRule<TransactionContext>, SubscriberIdRequiredRule>();
+// SNIP 4: every SV107 pointer must refer to a diagnosis the claim has (HI01–HI12).
+public sealed class DiagnosisPointerRule : IValidationRule<ServiceLineScope>
+{
+    public byte? SnipLevel => 4;
+
+    public IEnumerable<ValidationIssue> Check(ServiceLineScope scope)
+    {
+        var hi = scope.Claim.Loop.AllHI.HI_HealthCareDiagnosisCode;                     // up: the claim's HI
+        C022?[] diagnoses =
+        [
+            hi.HealthCareCodeInformation_01, hi.HealthCareCodeInformation_02, hi.HealthCareCodeInformation_03,
+            hi.HealthCareCodeInformation_04, hi.HealthCareCodeInformation_05, hi.HealthCareCodeInformation_06,
+            hi.HealthCareCodeInformation_07, hi.HealthCareCodeInformation_08, hi.HealthCareCodeInformation_09,
+            hi.HealthCareCodeInformation_10, hi.HealthCareCodeInformation_11, hi.HealthCareCodeInformation_12,
+        ];
+        var sv107 = scope.Loop.SV1_ProfessionalService.CompositeDiagnosisCodePointer_07;   // this line's pointers
+        string?[] pointers =
+        [
+            sv107.DiagnosisCodePointer_01, sv107.DiagnosisCodePointer_02,
+            sv107.DiagnosisCodePointer_03, sv107.DiagnosisCodePointer_04,
+        ];
+
+        foreach (var pointer in pointers)                         // a non-number is EdiFabric's to report
+            if (byte.TryParse(pointer, out var n) && (n is < 1 or > 12 || diagnoses[n - 1] is null))
+                yield return scope.Issue("SV1", "2400", 7, "InvalidDiagnosisPointer",
+                    $"SV107 points to diagnosis {n}, which the claim doesn't have.");
+    }
+}
+```
+
+The type a rule implements decides where it runs. Registering it in DI takes one line:
+
+```csharp
+services.AddSingleton<IValidationRule<SubscriberScope>, SubscriberIdRequiredRule>();   // once per subscriber
+services.AddSingleton<IValidationRule<ServiceLineScope>, DiagnosisPointerRule>();      // once per service line
 ```
 
 A rule that checks one value against a list differs in two ways: it sets `SkipOnStructuralError => false`, and it gets
-its list through its constructor (for example, CMS's place-of-service codes).
+its list through its constructor (for example, CMS's place-of-service codes). Place of service is checked at two
+levels, so its rule implements both `IValidationRule<ClaimScope>` and `IValidationRule<ServiceLineScope>`.
 
 ## Steps
 
@@ -105,8 +189,8 @@ Each step is exercised against the samples and comes with its tests and docs.
    - `ISA/GS.Validate()` with HIPAA's code lists.
    - Our comparisons: the trailers and counts, ST02 unique in its group, ST03 = GS08.
    - `Ingestion:StopOnEnvelopeIssues` (default `true`).
-2. **Rule mechanism:** `IValidationRule<T>`, as in "The flow and our rules". Every rule of ours uses it: the envelope's
-   comparisons, SNIP 4, 5 and 7, and policy.
+2. **Rule mechanism:** the scopes, the walk and `IValidationRule<TScope>`, as in "The flow and our rules". Every rule of
+   ours uses it: the envelope's comparisons, SNIP 4, 5 and 7, and policy.
 3. **SNIP 4 rules.**
    - SBR02 = `18` requires subscriber NM102 = `1`, and the subscriber's DMG.
    - Subscriber NM102 = `1` requires NM109.
@@ -136,6 +220,8 @@ Each step is exercised against the samples and comes with its tests and docs.
   "points to nothing" error for every service line of that claim.
 - Rules that check one value against a list (SNIP 5, a partner's lists) aren't gated: a code is right or wrong
   whatever else is broken.
+- Each rule declares its scope: the level it checks, such as a subscriber or a claim. One walk per transaction runs
+  every rule at its level, so no rule loops over the transaction.
 
 ## Deferred
 
