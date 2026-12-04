@@ -35,7 +35,8 @@ For each file
  │
  └─ B. Transaction, once per transaction
        ├─ 1. IsValid at min(level, 4)     ST…SE only: EdiFabric's SNIP 1–4, no lists of ours
-       ├─ 2. gate: a structural error?    yes → skip the rules that compare values
+       │     the segments it reports missing are kept as labels such as "2300 HI" (ReportedMissing)
+       ├─ 2. gate: a structural error, other than a missing segment?   yes → skip the rules that compare values
        └─ 3. one walk through the transaction, running each rule at its level (below)
 ```
 
@@ -60,6 +61,69 @@ the transaction                      → TransactionScope: no rule planned yet
 - **The level and the gate are checked once per transaction**, before the walk, for each scope's rules.
 - **A partner's list runs at the level of its element**, for example SBR09 at the subscriber.
 
+In code, the walk is one class, written once. Each list of rules comes from DI; the scopes are defined under "A rule"
+below.
+
+```csharp
+public sealed class TransactionWalk(
+    IEnumerable<IValidationRule<TransactionScope>> transactionRules,
+    IEnumerable<IValidationRule<BillingProviderScope>> billingProviderRules,
+    IEnumerable<IValidationRule<SubscriberScope>> subscriberRules,
+    IEnumerable<IValidationRule<ClaimScope>> claimRules,
+    IEnumerable<IValidationRule<ServiceLineScope>> serviceLineRules)
+{
+    public List<ValidationIssue> Run(TransactionScope transaction, byte level, bool structuralError)
+    {
+        var issues = new List<ValidationIssue>();
+        var forTransaction = Active(transactionRules);            // level and gate: checked once per transaction
+        var forBillingProvider = Active(billingProviderRules);
+        var forSubscriber = Active(subscriberRules);
+        var forClaim = Active(claimRules);
+        var forServiceLine = Active(serviceLineRules);
+
+        RunAll(forTransaction, transaction);
+        foreach (var loop2000A in transaction.Loop.Loop2000A ?? [])     // a damaged tree can lack any loop
+        {
+            var billingProvider = new BillingProviderScope(transaction, loop2000A);
+            RunAll(forBillingProvider, billingProvider);
+            foreach (var loop2000B in loop2000A.Loop2000B ?? [])
+            {
+                var subscriber = new SubscriberScope(billingProvider, loop2000B);
+                RunAll(forSubscriber, subscriber);
+                foreach (var claim in ClaimsOf(subscriber))
+                {
+                    RunAll(forClaim, claim);
+                    foreach (var loop2400 in claim.Loop.Loop2400 ?? [])
+                        RunAll(forServiceLine, new ServiceLineScope(claim, loop2400));
+                }
+            }
+        }
+        return issues;
+
+        IValidationRule<T>[] Active<T>(IEnumerable<IValidationRule<T>> rules) => rules
+            .Where(r => r.SnipLevel is null || r.SnipLevel <= level)             // its SNIP level applies
+            .Where(r => !(structuralError && r.SkipOnStructuralError))            // and the gate lets it through
+            .ToArray();
+
+        void RunAll<T>(IValidationRule<T>[] rules, T scope)
+        {
+            foreach (var rule in rules)
+                issues.AddRange(rule.Check(scope));
+        }
+    }
+
+    // Claims sit under the subscriber (2000B) or under one of its dependents (2000C).
+    private static IEnumerable<ClaimScope> ClaimsOf(SubscriberScope subscriber)
+    {
+        foreach (var loop2300 in subscriber.Loop.Loop2300 ?? [])
+            yield return new ClaimScope(subscriber, null, loop2300);
+        foreach (var loop2000C in subscriber.Loop.Loop2000C ?? [])
+            foreach (var loop2300 in loop2000C.Loop2300 ?? [])
+                yield return new ClaimScope(subscriber, loop2000C, loop2300);
+    }
+}
+```
+
 The envelope works the same way, with two scopes: the interchange (ISA…IEA) and each group (GS…GE).
 
 ### A rule
@@ -73,7 +137,8 @@ public interface IValidationRule<in TScope>
 }
 
 // One scope per level: the object at that level (Loop), its parent, and shortcuts to the levels above.
-public sealed record TransactionScope(TS837P Loop, ISA Isa, GS Gs);
+// ReportedMissing: the segments IsValid reported missing in this transaction, as labels such as "2300 HI".
+public sealed record TransactionScope(TS837P Loop, ISA Isa, GS Gs, IReadOnlySet<string> ReportedMissing);
 public sealed record BillingProviderScope(TransactionScope Parent, Loop_2000A_837P Loop)
 {
     public TransactionScope Transaction => Parent;
@@ -106,7 +171,8 @@ public sealed class SubscriberIdRequiredRule : IValidationRule<SubscriberScope>
 
     public IEnumerable<ValidationIssue> Check(SubscriberScope scope)
     {
-        var nm1 = scope.Loop.AllNM1.Loop2010BA.NM1_SubscriberName;
+        if (scope.Loop.AllNM1?.Loop2010BA?.NM1_SubscriberName is not { } nm1)
+            yield break;                                          // no NM1, so no NM102: nothing to judge
         if (nm1.EntityTypeQualifier_02 == "1" && string.IsNullOrEmpty(nm1.ResponseContactIdentifier_09))
             yield return scope.Issue("NM1", "2010BA", 9, "SubscriberIdMissing",
                 "NM109 (member ID) is required when NM102 = 1 (a person).");
@@ -125,6 +191,7 @@ constructor:
 | Its own level | `scope.Loop` | the subscriber rule above reads its NM1 |
 | Something inside its level | `scope.Loop`, going down | a claim rule reads its lines, when the check is about the claim as a whole |
 | A level above | the shortcuts `scope.Claim`, `scope.Subscriber`, `scope.Transaction` (built on `Parent`) | the SV107 rule below reads its claim's HI |
+| Whether `IsValid` reported a segment missing | `scope.Transaction.ReportedMissing` | the SV107 rule below, on a claim with no HI |
 | The envelope (sender, version) | `scope.Transaction.Isa` and `.Gs` | a partner rule checks who sent the file |
 | A sibling, such as another claim | nothing: the rule belongs one level up, where it can loop | "CLM01 unique in a transaction" would be a transaction rule |
 | Code lists, partner settings, history | its constructor (DI) | `PlaceOfServiceRule(ICodeSets codeSets)` |
@@ -145,15 +212,23 @@ public sealed class DiagnosisPointerRule : IValidationRule<ServiceLineScope>
 
     public IEnumerable<ValidationIssue> Check(ServiceLineScope scope)
     {
-        var hi = scope.Claim.Loop.AllHI.HI_HealthCareDiagnosisCode;                     // up: the claim's HI
-        C022?[] diagnoses =
-        [
-            hi.HealthCareCodeInformation_01, hi.HealthCareCodeInformation_02, hi.HealthCareCodeInformation_03,
-            hi.HealthCareCodeInformation_04, hi.HealthCareCodeInformation_05, hi.HealthCareCodeInformation_06,
-            hi.HealthCareCodeInformation_07, hi.HealthCareCodeInformation_08, hi.HealthCareCodeInformation_09,
-            hi.HealthCareCodeInformation_10, hi.HealthCareCodeInformation_11, hi.HealthCareCodeInformation_12,
-        ];
-        var sv107 = scope.Loop.SV1_ProfessionalService.CompositeDiagnosisCodePointer_07;   // this line's pointers
+        var sv107 = scope.Loop.SV1_ProfessionalService?.CompositeDiagnosisCodePointer_07;   // this line's pointers
+        if (sv107 is null)
+            yield break;                                          // no pointers: nothing to judge
+
+        var hi = scope.Claim.Loop.AllHI?.HI_HealthCareDiagnosisCode;                    // up: the claim's HI
+        if (hi is null && scope.Transaction.ReportedMissing.Contains("2300 HI"))
+            yield break;                                          // IsValid has reported the missing HI
+
+        C022?[] diagnoses = new C022?[12];                        // no HI: the claim has no diagnosis
+        if (hi is not null)
+            diagnoses =
+            [
+                hi.HealthCareCodeInformation_01, hi.HealthCareCodeInformation_02, hi.HealthCareCodeInformation_03,
+                hi.HealthCareCodeInformation_04, hi.HealthCareCodeInformation_05, hi.HealthCareCodeInformation_06,
+                hi.HealthCareCodeInformation_07, hi.HealthCareCodeInformation_08, hi.HealthCareCodeInformation_09,
+                hi.HealthCareCodeInformation_10, hi.HealthCareCodeInformation_11, hi.HealthCareCodeInformation_12,
+            ];
         string?[] pointers =
         [
             sv107.DiagnosisCodePointer_01, sv107.DiagnosisCodePointer_02,
@@ -168,6 +243,31 @@ public sealed class DiagnosisPointerRule : IValidationRule<ServiceLineScope>
 }
 ```
 
+**When a segment a rule reads is missing**, the rule does one of three things:
+
+| The missing segment is… | The rule… | Example |
+|---|---|---|
+| what the rule requires | reports it: that's its finding | "SBR02 `18` → subscriber DMG present" |
+| what the rule needs to decide | returns no issues: nothing to judge | the subscriber rule above, with no NM1 (so no NM102) |
+| what the rule compares against | skips its findings if `IsValid` reported the segment, and reports them otherwise | the SV107 rule above, on a claim with no HI |
+
+The third case looks the segment up in `scope.Transaction.ReportedMissing`, so a missing segment is never silent: if
+`IsValid` didn't report it (at SNIP 1 it reports none), the rule reports what it finds. The set is built once per
+transaction, right after `IsValid`:
+
+```csharp
+// In the validator: the segments IsValid reported missing, as labels such as "2300 HI".
+private static IReadOnlySet<string> ReportedMissing(MessageErrorContext? result) =>
+    (result?.Errors ?? [])
+        .Where(e => e.Codes.Contains(SegmentErrorCode.RequiredSegmentMissing))   // only the "missing" errors
+        .Select(e => $"{e.LoopId} {e.Name}")                                       // the loop and the segment
+        .ToHashSet();
+```
+
+The labels are per transaction, not per claim, because `IsValid`'s errors give the loop and a position, not the claim.
+That's enough: `IsValid` reports each missing segment once (see
+[MissingSegmentTests](../tests/EdiConsole.Tests/InterestingThingsAboutEdiFabric/MissingSegmentTests.cs)).
+
 The type a rule implements decides where it runs. Registering it in DI takes one line:
 
 ```csharp
@@ -179,9 +279,36 @@ A rule that checks one value against a list differs in two ways: it sets `SkipOn
 its list through its constructor (for example, CMS's place-of-service codes). Place of service is checked at two
 levels, so its rule implements both `IValidationRule<ClaimScope>` and `IValidationRule<ServiceLineScope>`.
 
+## Our rules
+
+Every rule we plan, in one place. "On a structural error" says what the gate does to a transaction rule when `IsValid`
+finds one (other than a missing segment): rules that compare values are skipped, rules that check one value against a
+list still run. Envelope rules (—) run before `IsValid`, so the gate doesn't apply to them.
+
+| Rule | SNIP | Scope | On a structural error | Step |
+|---|---|---|---|---|
+| IEA02 = ISA13 | 1 | interchange | — | 1 |
+| IEA01 = the number of groups | 1 | interchange | — | 1 |
+| IEA present | 1 | interchange | — | 1 |
+| GE02 = GS06 | 1 | group | — | 1 |
+| GE01 = the number of transactions | 1 | group | — | 1 |
+| GE present | 1 | group | — | 1 |
+| ST02 unique in its group | 1 | group | — | 1 |
+| ST03 = GS08 | 2 | group | — | 1 |
+| SBR02 `18` → subscriber NM102 `1` | 4 | subscriber | skipped | 3 |
+| SBR02 `18` → subscriber DMG present | 4 | subscriber | skipped | 3 |
+| Subscriber NM102 `1` → NM109 present | 4 | subscriber | skipped | 3 |
+| Every SV107 pointer → an HI code the claim has | 4 | service line | skipped | 3 |
+| Place of service on CMS's list (CLM05-1, SV105) | 5 | claim and service line | runs | 4 |
+| Diagnosis on the ICD-10-CM list (HI) | 5 | claim | runs | 4 |
+| Procedure on the HCPCS list (SV101-2) | 5 | service line | runs | 4 |
+| A value on a list Meritain narrows | 7 | the level of its element | runs | 5 |
+| Billing NPI present | policy | billing provider | skipped | 5 |
+
 ## Steps
 
-Each step is exercised against the samples and comes with its tests and docs.
+Each step is exercised against the samples and comes with its tests and docs. The rules each step builds are listed
+in "Our rules".
 
 1. **Envelope**, read with EdiFabric's reader: the parser passes its ISA, GS, GE and IEA through (today it ignores GS,
    GE and IEA), and the envelope is judged before any `IsValid`.
@@ -191,6 +318,8 @@ Each step is exercised against the samples and comes with its tests and docs.
    - `Ingestion:StopOnEnvelopeIssues` (default `true`).
 2. **Rule mechanism:** the scopes, the walk and `IValidationRule<TScope>`, as in "The flow and our rules". Every rule of
    ours uses it: the envelope's comparisons, SNIP 4, 5 and 7, and policy.
+   - `EdiFabricValidator` catches an exception from `IsValid` and turns it into one issue (see "Decided").
+   - `TransactionScope.ReportedMissing`, built from `IsValid`'s result (see "A rule").
 3. **SNIP 4 rules.**
    - SBR02 = `18` requires subscriber NM102 = `1`, and the subscriber's DMG.
    - Subscriber NM102 = `1` requires NM109.
@@ -215,9 +344,22 @@ Each step is exercised against the samples and comes with its tests and docs.
   SNIP 1–4 only, and whatever runs inside `IsValid` would end up in one.
 - The envelope is read with EdiFabric's reader. It returns every envelope segment, broken or not, so all our envelope
   checks work on its output.
-- The gate: when `IsValid` finds a structural error, our rules that compare values (SNIP 4, policy) are skipped. For
-  example, if a claim's HI segment is missing, `IsValid` reports it once, and the SV107 pointer rule doesn't add a
-  "points to nothing" error for every service line of that claim.
+- The gate: when `IsValid` finds a structural error other than a missing segment, our rules that compare values
+  (SNIP 4, policy) are skipped for the whole transaction. For example, if a claim's CLM segment is missing, EdiFabric
+  puts that claim's service lines under the previous claim, and a rule would check them against the wrong claim.
+- A missing segment alone doesn't close the gate. A rule then skips the findings the missing segment causes, but only
+  when `IsValid` has reported that segment, which the rule checks in `TransactionScope.ReportedMissing`; otherwise it
+  reports them. For example, if a claim's HI is missing, `IsValid` reports it once, the SV107 pointer rule skips that
+  claim's lines, and every other claim is still checked.
+- `ReportedMissing` holds labels such as "2300 HI", per transaction: `IsValid`'s errors name the loop, not the claim,
+  and it reports each missing segment once, from SNIP 2 (see
+  [MissingSegmentTests](../tests/EdiConsole.Tests/InterestingThingsAboutEdiFabric/MissingSegmentTests.cs)).
+- A rule with nothing to judge returns no issues: with no NM1 there's no NM102, so the subscriber ID rule says nothing.
+- A rule that requires a segment reports it missing: "SBR02 `18` → subscriber DMG present" does. (`IsValid` never
+  reports a missing situational segment.)
+- If `IsValid` throws, the transaction is rejected with one issue, and our rules don't run on it. (At SNIP 3 and 4
+  it throws on a claim left with no service lines; see
+  [IsValidThrowsTests](../tests/EdiConsole.Tests/InterestingThingsAboutEdiFabric/IsValidThrowsTests.cs).)
 - Rules that check one value against a list (SNIP 5, a partner's lists) aren't gated: a code is right or wrong
   whatever else is broken.
 - Each rule declares its scope: the level it checks, such as a subscriber or a claim. One walk per transaction runs
@@ -225,6 +367,9 @@ Each step is exercised against the samples and comes with its tests and docs.
 
 ## Deferred
 
+- A gate per subscriber, so that one damaged subscriber doesn't hide the rules of the others. It needs `IsValid`'s
+  segment positions mapped to subscribers. A gate per claim isn't enough: a missing HL moves a claim under the
+  previous subscriber.
 - Fingerprinting whole transactions, to catch the same content re-sent under new control numbers.
 - A duplicate-claim rule (CLM01 + billing NPI, except replacements and voids). No partner guide asks for it, and
   CLM01, Meritain's "Patient Account Number", may repeat across a patient's visits, so the key needs more design.
