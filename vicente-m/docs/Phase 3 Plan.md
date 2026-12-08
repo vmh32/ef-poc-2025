@@ -38,6 +38,7 @@ For each file
        │     the segments it reports missing are kept as labels such as "2300 HI" (ReportedMissing)
        ├─ 2. gate: a structural error, other than a missing segment?   yes → skip the rules that compare values
        └─ 3. one walk through the transaction, running each rule at its level (below)
+             first, each segment gets the position IsValid would give it (SegmentIndex)
 ```
 
 ### The walk
@@ -62,7 +63,11 @@ the transaction                      → TransactionScope: no rule planned yet
 - **A partner's list runs at the level of its element**, for example SBR09 at the subscriber.
 
 In code, the walk is one class, written once. Each list of rules comes from DI; the scopes are defined under "A rule"
-below.
+below. The validator builds the scope the walk starts from, once per transaction:
+
+```csharp
+var scope = new TransactionScope(transaction, isa, gs, ReportedMissing(result), new SegmentIndex(transaction));
+```
 
 ```csharp
 public sealed class TransactionWalk(
@@ -136,28 +141,42 @@ public interface IValidationRule<in TScope>
     IEnumerable<ValidationIssue> Check(TScope scope);
 }
 
+// What every scope gives the Issue helper ("Where an issue points"): its transaction, and its claim, if it's in one.
+public interface IScope
+{
+    TransactionScope Transaction { get; }
+    string? ClaimId => null;                       // CLM01
+}
+
 // One scope per level: the object at that level (Loop), its parent, and shortcuts to the levels above.
 // ReportedMissing: the segments IsValid reported missing in this transaction, as labels such as "2300 HI".
-public sealed record TransactionScope(TS837P Loop, ISA Isa, GS Gs, IReadOnlySet<string> ReportedMissing);
-public sealed record BillingProviderScope(TransactionScope Parent, Loop_2000A_837P Loop)
+// Segments: every segment of the transaction, numbered as IsValid numbers them.
+public sealed record TransactionScope(TS837P Loop, ISA Isa, GS Gs, IReadOnlySet<string> ReportedMissing,
+    SegmentIndex Segments) : IScope
+{
+    public TransactionScope Transaction => this;
+}
+public sealed record BillingProviderScope(TransactionScope Parent, Loop_2000A_837P Loop) : IScope
 {
     public TransactionScope Transaction => Parent;
 }
-public sealed record SubscriberScope(BillingProviderScope Parent, Loop_2000B_837P Loop)
+public sealed record SubscriberScope(BillingProviderScope Parent, Loop_2000B_837P Loop) : IScope
 {
     public TransactionScope Transaction => Parent.Transaction;
 }
 // Patient: the dependent (2000C) the claim is for; null when the subscriber is the patient.
-public sealed record ClaimScope(SubscriberScope Parent, Loop_2000C_837P? Patient, Loop_2300_837P Loop)
+public sealed record ClaimScope(SubscriberScope Parent, Loop_2000C_837P? Patient, Loop_2300_837P Loop) : IScope
 {
     public SubscriberScope Subscriber => Parent;
     public TransactionScope Transaction => Parent.Transaction;
+    public string? ClaimId => Loop.CLM_ClaimInformation?.PatientControlNumber_01;
 }
-public sealed record ServiceLineScope(ClaimScope Parent, Loop_2400_837P Loop)
+public sealed record ServiceLineScope(ClaimScope Parent, Loop_2400_837P Loop) : IScope
 {
     public ClaimScope Claim => Parent;
     public SubscriberScope Subscriber => Parent.Subscriber;
     public TransactionScope Transaction => Parent.Transaction;
+    public string? ClaimId => Parent.ClaimId;
 }
 ```
 
@@ -174,14 +193,14 @@ public sealed class SubscriberIdRequiredRule : IValidationRule<SubscriberScope>
         if (scope.Loop.AllNM1?.Loop2010BA?.NM1_SubscriberName is not { } nm1)
             yield break;                                          // no NM1, so no NM102: nothing to judge
         if (nm1.EntityTypeQualifier_02 == "1" && string.IsNullOrEmpty(nm1.ResponseContactIdentifier_09))
-            yield return scope.Issue("NM1", "2010BA", 9, "SubscriberIdMissing",
-                "NM109 (member ID) is required when NM102 = 1 (a person).");
+            yield return scope.Issue(nm1, 9, "SubscriberIdMissing",
+                "the member ID is required when NM102 = 1 (a person).");
     }
 }
 ```
 
-`scope.Issue(...)` is a small helper every scope has. It adds what every row needs: ST02, and where we are (for
-example "Subscriber HL 2").
+`scope.Issue(nm1, 9, …)` points the issue at that NM1's 9th element the way `IsValid` points its errors: the segment,
+its position and its loop. See "Where an issue points" below.
 
 **How a rule reaches other data.** Data from the file starts at the rule's scope; everything else comes through its
 constructor:
@@ -212,8 +231,7 @@ public sealed class DiagnosisPointerRule : IValidationRule<ServiceLineScope>
 
     public IEnumerable<ValidationIssue> Check(ServiceLineScope scope)
     {
-        var sv107 = scope.Loop.SV1_ProfessionalService?.CompositeDiagnosisCodePointer_07;   // this line's pointers
-        if (sv107 is null)
+        if (scope.Loop.SV1_ProfessionalService is not { CompositeDiagnosisCodePointer_07: { } sv107 } sv1)
             yield break;                                          // no pointers: nothing to judge
 
         var hi = scope.Claim.Loop.AllHI?.HI_HealthCareDiagnosisCode;                    // up: the claim's HI
@@ -235,10 +253,10 @@ public sealed class DiagnosisPointerRule : IValidationRule<ServiceLineScope>
             sv107.DiagnosisCodePointer_03, sv107.DiagnosisCodePointer_04,
         ];
 
-        foreach (var pointer in pointers)                         // a non-number is EdiFabric's to report
-            if (byte.TryParse(pointer, out var n) && (n is < 1 or > 12 || diagnoses[n - 1] is null))
-                yield return scope.Issue("SV1", "2400", 7, "InvalidDiagnosisPointer",
-                    $"SV107 points to diagnosis {n}, which the claim doesn't have.");
+        for (var i = 0; i < pointers.Length; i++)                 // a non-number is EdiFabric's to report
+            if (byte.TryParse(pointers[i], out var n) && (n is < 1 or > 12 || diagnoses[n - 1] is null))
+                yield return scope.Issue(sv1, 7, "InvalidDiagnosisPointer",
+                    $"points to diagnosis {n}, which the claim doesn't have.", component: i + 1);
     }
 }
 ```
@@ -278,6 +296,114 @@ services.AddSingleton<IValidationRule<ServiceLineScope>, DiagnosisPointerRule>()
 A rule that checks one value against a list differs in two ways: it sets `SkipOnStructuralError => false`, and it gets
 its list through its constructor (for example, CMS's place-of-service codes). Place of service is checked at two
 levels, so its rule implements both `IValidationRule<ClaimScope>` and `IValidationRule<ServiceLineScope>`.
+
+### Where an issue points
+
+An issue points at its segment the way `IsValid` points at its errors: the segment's ID, its position in the
+transaction (ST is 1), its loop and the element. It also names what it's about: the transaction (ST02) and, in a claim
+or one of its lines, the claim (CLM01). A rule passes the segment object, and the helper fills in the rest:
+
+```csharp
+public static class ScopeIssues
+{
+    // A segment that is there: its ID, position and loop come from the index, e.g. "SV107-2" in claim "1000A".
+    public static ValidationIssue Issue(this IScope scope, object segment, int element, string code, string message,
+        int component = 0)
+    {
+        var (id, position, loop) = scope.Transaction.Segments[segment];
+        var location = component > 0 ? $"{id}{element:00}-{component}" : $"{id}{element:00}";
+        return new ValidationIssue
+        {
+            TransactionSetControlNumber = scope.Transaction.Loop.ST.TransactionSetControlNumber_02,
+            ClaimId = scope.ClaimId,
+            Segment = id,
+            SegmentPosition = position,
+            LoopId = loop.Length > 0 ? loop : null,
+            ElementPosition = element,
+            Code = code,
+            Message = $"{location}: {message}",
+        };
+    }
+
+    // A segment that isn't there: the position right after the one it follows, as IsValid gives a missing segment
+    // (a claim's HI at 22 when its CLM is at 21).
+    public static ValidationIssue Missing(this IScope scope, string segmentId, string loopId, object after,
+        string code, string message) => new()
+    {
+        TransactionSetControlNumber = scope.Transaction.Loop.ST.TransactionSetControlNumber_02,
+        ClaimId = scope.ClaimId,
+        Segment = segmentId,
+        SegmentPosition = scope.Transaction.Segments[after].Position + 1,
+        LoopId = loopId,
+        Code = code,
+        Message = message,
+    };
+}
+```
+
+For example, the SV107 rule's issue reads "SV107-2: points to diagnosis 3, which the claim doesn't have.", with the
+claim's CLM01, the SV1's position and loop `2400`. The DMG rule uses `Missing`, with the subscriber's last segment
+before DMG (N4, N3 or NM1) as `after`. As in EdiFabric's rows, the component goes in the message
+([ValidationIssue-Design](ValidationIssue-Design.md)).
+
+The positions come from a `SegmentIndex`, built once per transaction before the walk. It counts the tree's segments
+in template order, which is how `IsValid` numbers its errors:
+
+```csharp
+// Every segment of a transaction, numbered from ST = 1 in template order, with its ID and loop. It's the count
+// IsValid uses for its errors, so our positions and EdiFabric's agree. Built once per transaction, before the walk.
+public sealed class SegmentIndex
+{
+    private static readonly ConcurrentDictionary<Type, PropertyInfo[]> PropertiesByType = new();
+    private readonly Dictionary<object, (string Id, int Position, string Loop)> _segments =
+        new(ReferenceEqualityComparer.Instance);
+
+    public SegmentIndex(TS837P transaction) => Visit(transaction, loop: "");
+
+    public (string Id, int Position, string Loop) this[object segment] => _segments[segment];
+
+    private void Visit(object node, string loop)
+    {
+        var type = node.GetType();
+        var segment = type.GetCustomAttributesData().FirstOrDefault(a => a.AttributeType == typeof(SegmentAttribute));
+        if (segment is not null)                                          // a segment: number it
+        {
+            var id = segment.ConstructorArguments.FirstOrDefault().Value as string ?? type.Name;   // "NM1"
+            _segments[node] = (id, _segments.Count + 1, loop);
+            return;
+        }
+        if (type.Name.StartsWith("Loop_"))
+            loop = type.Name.Split('_')[1];                               // Loop_2010BA_837P -> "2010BA"
+        foreach (var property in PropertiesByType.GetOrAdd(type, InTemplateOrder))
+            switch (property.GetValue(node))                              // a loop, an All group or the transaction
+            {
+                case IList list:
+                    foreach (var item in list)
+                        if (item is not null) Visit(item, loop);
+                    break;
+                case { } child:
+                    Visit(child, loop);
+                    break;
+            }
+    }
+
+    // A type's [Pos] properties, in order.
+    private static PropertyInfo[] InTemplateOrder(Type type) => type.GetProperties()
+        .Where(p => p.GetCustomAttribute<PosAttribute>() is not null)
+        .OrderBy(p => p.GetCustomAttribute<PosAttribute>()!.Pos)
+        .ToArray();
+}
+```
+
+On a file in the guide's order, these positions are the file's. Two cases shift them, for EdiFabric's rows and ours
+alike:
+
+- an `All` group sent in another order than the template's, which EdiFabric accepts: segments or loops that share an
+  ID, such as a claim's REF segments, or the subscriber's and the payer's NM1 loops;
+- the segments after one the reader dropped.
+
+We keep EdiFabric's count, so all the rows of a transaction use one numbering.
+[Segment-Positions.md](Segment-Positions.md) explains the count, with examples of both cases.
 
 ## Our rules
 
@@ -320,6 +446,10 @@ in "Our rules".
    ours uses it: the envelope's comparisons, SNIP 4, 5 and 7, and policy.
    - `EdiFabricValidator` catches an exception from `IsValid` and turns it into one issue (see "Decided").
    - `TransactionScope.ReportedMissing`, built from `IsValid`'s result (see "A rule").
+   - `SegmentIndex` and the `Issue` helpers (see "Where an issue points"). A test checks that the index gives the
+     positions `IsValid` reports.
+   - `ValidationIssue.ClaimId` (CLM01): one migration, and the column in
+     [ValidationIssue-Design.md](ValidationIssue-Design.md).
 3. **SNIP 4 rules.**
    - SBR02 = `18` requires subscriber NM102 = `1`, and the subscriber's DMG.
    - Subscriber NM102 = `1` requires NM109.
@@ -327,8 +457,7 @@ in "Our rules".
 
    `BillingProvider.Npi` and `Subscriber.MemberId` become optional, and the mapper keeps SV101-1.
 4. **SNIP 5 rules**, after `IsValid`: place of service (CLM05-1, SV105), ICD-10-CM (HI) and HCPCS (SV101-2), checked
-   against CMS lists loaded at startup. Active from level 5. Their issues name the claim (CLM01), with no segment
-   position.
+   against CMS lists loaded at startup. Active from level 5.
 5. **SNIP 7: a Meritain profile** in configuration.
    - Its envelope values, through `ISA/GS.Validate()` (step 1).
    - Any list it narrows inside the transaction, as our rules after `IsValid`.
@@ -364,13 +493,22 @@ in "Our rules".
   whatever else is broken.
 - Each rule declares its scope: the level it checks, such as a subscriber or a claim. One walk per transaction runs
   every rule at its level, so no rule loops over the transaction.
+- An issue points at its segment as `IsValid` does: the ID, the position (ST = 1), the loop and the element, from
+  `SegmentIndex`. A rule passes the segment object, not its name: the SV107 rule passes its line's SV1, and the
+  pointer's component (`SV107-2`).
+- Positions follow EdiFabric's count, the tree in template order, so all the rows of a transaction use one numbering
+  ([why](Segment-Positions.md#43-why-edifabrics-way)).
+- Every issue from a claim or a service line names its claim (CLM01), in `ValidationIssue.ClaimId`.
 
 ## Deferred
 
-- A gate per subscriber, so that one damaged subscriber doesn't hide the rules of the others. It needs `IsValid`'s
-  segment positions mapped to subscribers. A gate per claim isn't enough: a missing HL moves a claim under the
-  previous subscriber.
+- A gate per subscriber, so that one damaged subscriber doesn't hide the rules of the others. `SegmentIndex` gives
+  the positions to map `IsValid`'s errors to subscribers. A gate per claim isn't enough: a missing HL moves a claim
+  under the previous subscriber.
 - Fingerprinting whole transactions, to catch the same content re-sent under new control numbers.
+- CLM01 on EdiFabric's own rows too, found from each error's position with `SegmentIndex`.
+- Positions that follow the file where EdiFabric's don't: an `All` group in another order, and the segments after a
+  dropped one.
 - A duplicate-claim rule (CLM01 + billing NPI, except replacements and voids). No partner guide asks for it, and
   CLM01, Meritain's "Patient Account Number", may repeat across a patient's visits, so the key needs more design.
 
