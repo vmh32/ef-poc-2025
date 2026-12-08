@@ -79,16 +79,27 @@ public sealed class IngestionService(
 
         var claims = new List<Claim>();
         var issues = new List<ValidationIssue>();
-        var transactionCount = 0;
 
-        // 4. Parse, then validate and map each transaction. Validation goes on after the first invalid
-        // transaction, so a rejection lists every problem in the file, not just the first.
+        // 4. Parse the whole file: its envelope, and the transaction sets inside it.
         using var stream = new MemoryStream(content, writable: false);
-        await foreach (var parsed in parser.ParseAsync(stream, cancellationToken))
+        var parsedFile = await parser.ParseAsync(stream, cancellationToken);
+
+        var firstIsa = parsedFile.Interchanges.FirstOrDefault()?.Isa;                    // the file's first interchange
+        ingestedFile.InterchangeControlNumber = firstIsa?.InterchangeControlNumber_13;
+        ingestedFile.UsageIndicator = firstIsa?.UsageIndicator_15;
+
+        foreach (var problem in parsedFile.Problems)                                     // outside any transaction set, e.g. no ISA
+        {
+            issues.Add(new ValidationIssue { Code = problem.Code, Message = problem.Message });
+            logger.TransactionNotProcessed(null, problem.Code);
+        }
+
+        // 5. Validate and map each transaction set. Validation goes on after the first invalid one, so a rejection
+        // lists every problem in the file, not just the first.
+        var transactionCount = 0;
+        foreach (var parsed in parsedFile.Transactions)
         {
             transactionCount++;
-            ingestedFile.InterchangeControlNumber ??= parsed.InterchangeControlNumber;   // the file's first interchange
-            ingestedFile.UsageIndicator ??= parsed.UsageIndicator;
 
             if (parsed.Problem is { } problem)                                           // not an 837P, or unreadable
             {
@@ -129,12 +140,12 @@ public sealed class IngestionService(
             }
         }
 
-        if (transactionCount == 0)                                                       // the parser yields nothing for an empty file
+        if (transactionCount == 0 && parsedFile.Problems.Count == 0)                     // nothing at all, e.g. an empty file
         {
             issues.Add(new ValidationIssue { Code = EmptyFileCode, Message = "The file contains no transaction sets." });
         }
 
-        // 5. Decide: all or nothing.
+        // 6. Decide: all or nothing.
         if (issues.Count == 0)
         {
             ingestedFile.Status = IngestionStatus.Accepted;
@@ -151,11 +162,11 @@ public sealed class IngestionService(
         ingestedFile.CompletedAt = timeProvider.GetUtcNow();
         logger.FileDecided(ingestedFile.Status, transactionCount, ingestedFile.ClaimCount, ingestedFile.ErrorCount);
 
-        // 6. Save the file with its claims or issues, in one SaveChanges.
+        // 7. Save the file with its claims or issues, in one SaveChanges.
         await store.SaveAsync(ingestedFile, cancellationToken);
         logger.FileSaved(ingestedFile.Id);                                               // the row to look up in the database
 
-        // 7. Report.
+        // 8. Report.
         var outcome = ingestedFile.Status == IngestionStatus.Accepted ? IngestionOutcome.Accepted : IngestionOutcome.Rejected;
         return new IngestionResult(file.Name, outcome, ingestedFile.ClaimCount, ingestedFile.ErrorCount);
     }

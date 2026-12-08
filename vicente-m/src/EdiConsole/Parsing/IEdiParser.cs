@@ -1,12 +1,13 @@
 namespace EdiConsole.Parsing;
 
 /// <summary>
-/// Turns a stream of EDI into transaction sets. Reading only: validation is a separate step.
+/// Turns a stream of EDI into its interchanges, groups and transaction sets. Reading only: validation is a separate step.
 /// </summary>
 public interface IEdiParser
 {
     /// <summary>
-    /// Yields one item per transaction set (ST…SE), in file order. Yields nothing for an empty file.
+    /// Reads the whole stream. The envelope's trailers (GE, IEA) come after every transaction set they close, so the
+    /// envelope is only complete once the stream has been read to its end. An empty stream gives an empty file.
     /// </summary>
-    IAsyncEnumerable<ParsedTransaction> ParseAsync(Stream stream, CancellationToken cancellationToken = default);
+    Task<ParsedFile> ParseAsync(Stream stream, CancellationToken cancellationToken = default);
 }

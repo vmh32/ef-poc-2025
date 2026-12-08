@@ -1,13 +1,13 @@
 # `ValidationIssue`: from EdiFabric's error tree to one row per problem
 
-> How the columns of [`ValidationIssue`](../../src/EdiConsole/Domain/Tracking/ValidationIssue.cs) were derived from the errors EdiFabric reports, and how
+> How the columns of [`ValidationIssue`](../src/EdiConsole/Domain/Tracking/ValidationIssue.cs) were derived from the errors EdiFabric reports, and how
 > every other problem in the ingestion pipeline is stored in the same kind of row.
 >
 > Property names come from EdiFabric 11.1.0, read by reflection. Every example row is real: it was stored by ingesting
-> [`samples/`](../../samples) at SNIP level 4 (2026-11-17).
+> [`samples/`](../samples) at SNIP level 4 (2026-11-17).
 >
-> **Related:** [EdiFabric-Validation-Errors.md](EdiFabric-Validation-Errors.md) (the full tour of EdiFabric's error
-> tree), [Validation-Layer-Design.md](Validation-Layer-Design.md) (the envelope checks we don't do yet).
+> **Related**, in local notes outside the repository: `EdiFabric-Validation-Errors.md` (the full tour of EdiFabric's
+> error tree) and `Validation-Layer-Design.md` (the envelope checks we don't do yet).
 
 1. [The tree EdiFabric reports](#1-the-tree-edifabric-reports)
 2. [The three levels side by side](#2-the-three-levels-side-by-side)
@@ -94,8 +94,8 @@ tree.
 
 ● filled from this level · ↓ copied down from the parent · — null
 
-The code that flattens the tree is `ToIssues` in [`EdiFabricValidator`](../../src/EdiConsole/Validation/EdiFabricValidator.cs), with
-one `foreach` per level. A file's `ErrorCount` ([`IngestedFile`](../../src/EdiConsole/Domain/Tracking/IngestedFile.cs)) is its number of rows.
+The code that flattens the tree is `ToIssues` in [`EdiFabricValidator`](../src/EdiConsole/Validation/EdiFabricValidator.cs), with
+one `foreach` per level. A file's `ErrorCount` ([`IngestedFile`](../src/EdiConsole/Domain/Tracking/IngestedFile.cs)) is its number of rows.
 
 ## 4. Telling the level from the nulls
 
@@ -143,7 +143,7 @@ Two columns are not part of the key:
 ## 5. Other problems in the pipeline
 
 EdiFabric's validator isn't the only place where a file can go wrong.
-[`IngestionService`](../../src/EdiConsole/Ingestion/IngestionService.cs) stores every other problem as a `ValidationIssue` too, so all
+[`IngestionService`](../src/EdiConsole/Ingestion/IngestionService.cs) stores every other problem as a `ValidationIssue` too, so all
 of a rejected file's problems are in one table:
 
 ```
@@ -153,13 +153,12 @@ IngestionService.IngestAsync(file)                           Code stored
 ├─ Dedupe: is that hash already stored?
 │     └─ yes → Duplicate: stop here, nothing is saved (§6)
 │
-├─ Parse: EdiFabricParser yields the file's items in order
-│     ├─ ISA ............................................... no issue: ISA13, ISA15 → IngestedFiles
-│     ├─ GS, GE, IEA ....................................... no issue: skipped
+├─ Parse: EdiFabricParser reads the whole file, nested as interchanges, groups and transactions
+│     ├─ ISA, GS, GE, IEA .................................. no issue: kept; the first ISA13, ISA15 → IngestedFiles
 │     ├─ an 837P ........................................... on to Validate
 │     ├─ another transaction (837I, 837D) .................. UnsupportedTransaction
 │     ├─ something EdiFabric can't read (the 275) .......... Unreadable
-│     ├─ anything else ..................................... UnexpectedItem
+│     ├─ anything else, or an item with nowhere to go ...... UnexpectedItem
 │     └─ no items at all (an empty file) ................... EmptyFile
 │
 ├─ Validate the 837P: EdiFabricValidator
@@ -177,11 +176,11 @@ How each of our own codes fills the row:
 
 | Code | Found in | Written by | `TransactionSetControlNumber` | `Segment`…`ElementPosition` | Example from the samples |
 |---|---|---|---|---|---|
-| `UnsupportedTransaction` | Parse | [`EdiFabricParser`](../../src/EdiConsole/Parsing/EdiFabricParser.cs), as a [`ParseProblem`](../../src/EdiConsole/Parsing/ParseProblem.cs) the facade copies | the transaction's ST02 | null | `837i-sample.edi`, ST02 `987654`: "Unsupported transaction TS837I (005010X223A2): only 837P (005010X222A1) is ingested." |
-| `Unreadable` | Parse | `EdiFabricParser`, as a `ParseProblem` | ST02 if EdiFabric found one, else null | null | `sample_275_with_attachment.edi`, ST02 `0001`: "InvalidSpecOrAssembly: Type with attribute'[Message(X12, 005010X215, 275)]' was not found in assembly …" |
-| `UnexpectedItem` | Parse | `EdiFabricParser`, as a `ParseProblem` | null | null | none: a safety net for any item the parser has no case for |
-| `EmptyFile` | after Parse | `IngestionService`, when the parser yielded nothing | null | null | `TestClaimPaymentEmpty.edi`: "The file contains no transaction sets." |
-| `UnmappableTransaction` | Map | `IngestionService`, when [`ClaimMapper`](../../src/EdiConsole/Mapping/ClaimMapper.cs) throws `InvalidDataException` | the transaction's ST02 | null | none: a safety net for a valid 837P that lacks a value the model needs. The message names it, e.g. "2010AA NM109 (billing provider NPI) is missing." |
+| `UnsupportedTransaction` | Parse | [`ParsedFileBuilder`](../src/EdiConsole/Parsing/ParsedFileBuilder.cs), as a [`ParseProblem`](../src/EdiConsole/Parsing/ParseProblem.cs) the facade copies | the transaction's ST02 | null | `837i-sample.edi`, ST02 `987654`: "Unsupported transaction TS837I (005010X223A2): only 837P (005010X222A1) is ingested." |
+| `Unreadable` | Parse | `ParsedFileBuilder`, as a `ParseProblem` | ST02 if EdiFabric found one, else null | null | `sample_275_with_attachment.edi`, ST02 `0001`: "InvalidSpecOrAssembly: Type with attribute'[Message(X12, 005010X215, 275)]' was not found in assembly …" |
+| `UnexpectedItem` | Parse | `ParsedFileBuilder`, as a `ParseProblem` | null | null | none: a safety net for any item the parser has no case for, or one with nowhere to go, such as a GE with no GS before it |
+| `EmptyFile` | after Parse | `IngestionService`, when the parser found nothing at all | null | null | `TestClaimPaymentEmpty.edi`: "The file contains no transaction sets." |
+| `UnmappableTransaction` | Map | `IngestionService`, when [`ClaimMapper`](../src/EdiConsole/Mapping/ClaimMapper.cs) throws `InvalidDataException` | the transaction's ST02 | null | none: a safety net for a valid 837P that lacks a value the model needs. The message names it, e.g. "2010AA NM109 (billing provider NPI) is missing." |
 
 None of these problems points at a segment or an element, so they only use the top of the row: **with ST02 they look
 like transaction-level rows; without it, they point at the file as a whole.** The shape can't tell `UnsupportedTransaction`

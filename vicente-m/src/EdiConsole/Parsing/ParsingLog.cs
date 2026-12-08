@@ -7,7 +7,7 @@ namespace EdiConsole.Parsing;
 /// </summary>
 internal static partial class ParsingLog
 {
-    /// <param name="controlNumber">ISA13 for an ISA, ST02 for a transaction, null for the rest.</param>
+    /// <param name="controlNumber">ISA13, GS06, ST02, GE02 or IEA02, by item; null for the rest.</param>
     [LoggerMessage(EventId = 401, EventName = "ItemRead", Level = LogLevel.Debug, Message = "Reader yielded {ItemType} {ControlNumber}")]
     public static partial void ItemRead(this ILogger logger, string itemType, string? controlNumber);
 

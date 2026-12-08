@@ -14,6 +14,9 @@ public sealed record ParseProblem(string Code, string Message)
     /// <summary>Content EdiFabric's reader couldn't read, e.g. a 275 (no template) or a broken envelope.</summary>
     public const string Unreadable = "Unreadable";
 
-    /// <summary>An item from the reader that the parser doesn't know how to handle.</summary>
+    /// <summary>
+    /// An item from the reader that the parser doesn't know how to handle, or has nowhere to put (a GE with no GS
+    /// before it).
+    /// </summary>
     public const string UnexpectedItem = "UnexpectedItem";
 }
