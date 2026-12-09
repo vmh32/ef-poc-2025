@@ -1,18 +1,24 @@
 using EdiConsole.Domain.Tracking;
 using EdiConsole.Parsing;
+using EdiFabric.Core.Model.Edi;
 
 namespace EdiConsole.Validation.Envelope;
 
 /// <summary>
-/// <see cref="IEnvelopeValidator"/> as a walk: once through the file's interchanges and their groups, running at each
-/// level the rules registered for it (<see cref="IValidationRule{TScope}"/> of <see cref="InterchangeScope"/> or
-/// <see cref="GroupScope"/>, from DI). Every rule runs and every issue is returned, so the sender gets the whole list
-/// at once.
+/// <see cref="IEnvelopeValidator"/> as a walk: once through the file's interchanges and their groups. At each level it
+/// checks the header and trailer on their own (<see cref="EnvelopeSegmentCheck"/>), then runs the rules registered for
+/// that level (<see cref="IValidationRule{TScope}"/> of <see cref="InterchangeScope"/> or <see cref="GroupScope"/>,
+/// from DI). Every check runs and every issue is returned, so the sender gets the whole list at once.
 /// </summary>
 /// <remarks>
+/// <para>
+/// The segment check isn't a rule: it needs the SNIP level to choose its code lists, and a rule only gets its scope.
+/// </para>
+/// <para>
 /// The reader's problems outside any transaction set (<see cref="ParsedFile.Problems"/>) are envelope issues too. When
 /// the reader found no ISA at all, they become one <see cref="EnvelopeCodes.InterchangeHeaderMissing"/> instead: with
 /// no interchange, there's nothing to walk.
+/// </para>
 /// </remarks>
 public sealed class EnvelopeValidator(
     IEnumerable<IValidationRule<InterchangeScope>> interchangeRules,
@@ -34,15 +40,18 @@ public sealed class EnvelopeValidator(
         for (var i = 0; i < file.Interchanges.Count; i++)
         {
             var interchange = file.Interchanges[i];
+            var isa13 = interchange.Isa.InterchangeControlNumber_13;
             var stoppedInInterchange = !file.ReadToEnd && i == file.Interchanges.Count - 1;
             var interchangeScope = new InterchangeScope(
                 interchange.Isa, interchange.Groups, interchange.Iea, ReaderStoppedInside: stoppedInInterchange);
+            CheckSegments(interchange.Isa, interchange.Iea, $"Interchange {isa13}.");
             RunAll(forInterchange, interchangeScope);
 
             for (var g = 0; g < interchange.Groups.Count; g++)
             {
                 var group = interchange.Groups[g];
                 var stoppedInGroup = stoppedInInterchange && g == interchange.Groups.Count - 1;
+                CheckSegments(group.Gs, group.Ge, $"Group {group.Gs.GroupControlNumber_6}, interchange {isa13}.");
                 RunAll(forGroup, new GroupScope(
                     interchangeScope, group.Gs, group.Transactions, group.Ge, ReaderStoppedInside: stoppedInGroup));
             }
@@ -53,6 +62,14 @@ public sealed class EnvelopeValidator(
         IValidationRule<T>[] Active<T>(IEnumerable<IValidationRule<T>> rules) => rules
             .Where(rule => rule.SnipLevel is null || rule.SnipLevel <= snipLevel)
             .ToArray();
+
+        // A header and its trailer, each on its own (SNIP 1, and HIPAA's lists from 2). A missing trailer is a rule's.
+        void CheckSegments(ControlSegment header, ControlSegment? trailer, string where)
+        {
+            issues.AddRange(EnvelopeSegmentCheck.Run(header, where, snipLevel));
+            if (trailer is not null)
+                issues.AddRange(EnvelopeSegmentCheck.Run(trailer, where, snipLevel));
+        }
 
         void RunAll<T>(IValidationRule<T>[] rules, T scope)
         {

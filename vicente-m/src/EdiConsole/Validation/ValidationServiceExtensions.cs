@@ -16,6 +16,7 @@ public static class ValidationServiceExtensions
         services.AddSingleton<IValidationRule<InterchangeScope>, InterchangeTrailerRule>();          // once per interchange
         services.AddSingleton<IValidationRule<GroupScope>, GroupTrailerRule>();                      // once per group
         services.AddSingleton<IValidationRule<GroupScope>, UniqueTransactionControlNumberRule>();    // once per group
+        services.AddSingleton<IValidationRule<GroupScope>, ImplementationReferenceRule>();           // once per group
 
         // Each transaction set.
         services.AddSingleton<ITransactionValidator, EdiFabricValidator>();

@@ -6,6 +6,10 @@ namespace EdiConsole.Validation.Envelope;
 /// The codes our envelope checks store in <c>ValidationIssue.Code</c>. Stable: queries filter on them, so they are
 /// never reworded. Each envelope row has <c>Segment</c> = ISA, IEA, GS or GE, which is what marks it as an envelope row.
 /// </summary>
+/// <remarks>
+/// A problem inside one element, such as GS04 <c>210929</c>, keeps EdiFabric's element code instead
+/// (<c>InvalidDate</c>, <c>InvalidCodeValue</c>, …): see <see cref="EnvelopeSegmentCheck"/>.
+/// </remarks>
 public static class EnvelopeCodes
 {
     /// <summary>The reader found no ISA, so the file can't be read as X12 (e.g. a CSV). Stored on ISA.</summary>
@@ -34,4 +38,10 @@ public static class EnvelopeCodes
     /// it, from its error codes: one code per meaning.
     /// </summary>
     public const string DuplicateMessageControlNumber = nameof(MessageErrorCode.DuplicateMessageControlNumber);
+
+    /// <summary>
+    /// A transaction set's ST03 names another implementation guide than its group's GS08. Stored on GS, element 8, with
+    /// that transaction set's ST02.
+    /// </summary>
+    public const string ImplementationReferenceMismatch = "ImplementationReferenceMismatch";
 }

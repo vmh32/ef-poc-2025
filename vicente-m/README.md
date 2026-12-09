@@ -58,7 +58,7 @@ Each file ends with one outcome:
 
 | Outcome | When | What is saved |
 |---|---|---|
-| `Accepted` | every transaction in the file is a valid 837P | the file and its claims |
+| `Accepted` | the envelope (ISA, GS, GE, IEA) is valid, and every transaction in the file is a valid 837P | the file and its claims |
 | `Rejected` | anything is wrong: a validation error, another transaction type, unreadable or empty | the file and its issues, no claims |
 | `Duplicate` | the same bytes were ingested before (accepted or rejected) | nothing |
 
@@ -98,7 +98,9 @@ If the folder doesn't exist, the app stops and prints the full path it tried.
 ### Other settings
 
 - `FileSource:SearchPattern` (default `*.edi`) selects which files are read. Subfolders are not searched.
-- `Ingestion:SnipLevel` (default `4`, in `appsettings.json`) is the SNIP level EdiFabric validates at, 1–4.
+- `Ingestion:SnipLevel` (default `4`, in `appsettings.json`) is the SNIP level files are validated at, 1–4. EdiFabric
+  validates each transaction at it. The envelope is checked for X12 syntax at every level, and from level 2 it must
+  also hold HIPAA's values, for example ISA12 `00501` and GS08 `005010X222A1`.
   Example: `dotnet run --project src/EdiConsole -- --Ingestion:SnipLevel=1`.
 - `Ingestion:StopOnEnvelopeIssues` (default `true`, in `appsettings.json`) decides what happens when a file's envelope
   (ISA, GS, GE, IEA) has issues. With `true`, the file is rejected with those issues only, and its transactions
@@ -147,7 +149,7 @@ A log line is one line, timestamped, with its source and event ID. While a file 
 the file (after `=>`), whichever class wrote it:
 
 ```
-08:35:25 dbug: EdiConsole.Ingestion.IngestionService[305] => 837-sample-file-2.edi Transaction 000000001 valid: 1 claim(s) mapped
+08:35:25 dbug: EdiConsole.Ingestion.IngestionService[305] => 837-sample-file.edi Transaction 1239 valid: 2 claim(s) mapped
 08:34:36 fail: EdiConsole.Ingestion.FolderIngestion[203] => locked.edi File locked.edi failed after 6 ms System.IO.IOException: ...
 ```
 

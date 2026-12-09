@@ -83,11 +83,117 @@ public sealed class EnvelopeValidatorTests
     }
 
     [Fact]
-    public void A_count_that_isnt_a_number_isnt_compared()
+    public void A_count_that_isnt_a_number_is_a_syntax_error_not_a_wrong_count()
     {
         var file = Build(Isa("000000101"), Gs("101"), Ts837P("0001"), Ge("A", "101"), Iea("B", "000000101"));
 
-        Assert.Empty(Validate(file));                          // a syntax error in GE01 and IEA01, not a wrong count
+        Assert.Equal(
+            [
+                ("IEA", 1, "InvalidCharacterInDataElement",
+                    "IEA01 (data element I16): Invalid X12 numeric value B. Interchange 000000101."),
+                ("GE", 1, "InvalidCharacterInDataElement",
+                    "GE01 (data element 97): Invalid X12 numeric value A. Group 101, interchange 000000101."),
+            ],
+            Rows(Validate(file)));
+    }
+
+    [Fact]
+    public void At_SNIP_1_each_segment_is_checked_against_X12_alone()
+    {
+        // 837-sample-file-2.edi's envelope: X12 allows its ISA07 16, ISA12 00204 and GS01 IN, but GS04 must have 8 digits.
+        var isa = Segment<ISA>("ISA*00*          *00*          *14*SENDER1        *16*RECEIVER1      *210929*1421*U*00204*000000001*1*T*>");
+        var gs = Segment<GS>("GS*IN*SENDER1*RECEIVER1*210929*1421*000000001*X*005010X222A1");
+        var file = Build(isa, gs, Ts837P("000000001"), Ge("1", "000000001"), Iea("1", "000000001"));
+
+        var issue = Assert.Single(Validate(file, snipLevel: 1));
+        Assert.Equal(
+            ("GS", 4, "InvalidDate",
+                "GS04 (data element 373): Invalid date 210929 - date format must be yyyyMMdd. Group 000000001, interchange 000000001."),
+            (issue.Segment, issue.ElementPosition, issue.Code, issue.Message));
+        Assert.Null(issue.TransactionSetControlNumber);
+    }
+
+    [Fact]
+    public void From_SNIP_2_the_same_envelope_is_also_checked_against_HIPAAs_lists()
+    {
+        var isa = Segment<ISA>("ISA*00*          *00*          *14*SENDER1        *16*RECEIVER1      *210929*1421*U*00204*000000001*1*T*>");
+        var gs = Segment<GS>("GS*IN*SENDER1*RECEIVER1*210929*1421*000000001*X*005010X222A1");
+        var file = Build(isa, gs, Ts837P("000000001"), Ge("1", "000000001"), Iea("1", "000000001"));
+
+        Assert.Equal(
+            [
+                ("ISA", 7, "InvalidCodeValue",
+                    "ISA07 (data element I05): 16 isn't allowed: HIPAA's 837P guide allows 01, 14, 20, 27, 28, 29, 30, 33 or ZZ. Interchange 000000001."),
+                ("ISA", 12, "InvalidCodeValue",
+                    "ISA12 (data element I11): 00204 isn't allowed: HIPAA's 837P guide allows 00501. Interchange 000000001."),
+                ("GS", 1, "InvalidCodeValue",
+                    "GS01 (data element 479): IN isn't allowed: HIPAA's 837P guide allows HC. Group 000000001, interchange 000000001."),
+                ("GS", 4, "InvalidDate",
+                    "GS04 (data element 373): Invalid date 210929 - date format must be yyyyMMdd. Group 000000001, interchange 000000001."),
+            ],
+            Rows(Validate(file, snipLevel: 2)));
+    }
+
+    [Theory]
+    [InlineData("ISA", 5, "16", "ISA05 (data element I05): 16 isn't allowed: HIPAA's 837P guide allows 01, 14, 20, 27, 28, 29, 30, 33 or ZZ. Interchange 000000101.")]
+    [InlineData("ISA", 7, "16", "ISA07 (data element I05): 16 isn't allowed: HIPAA's 837P guide allows 01, 14, 20, 27, 28, 29, 30, 33 or ZZ. Interchange 000000101.")]
+    [InlineData("ISA", 12, "00401", "ISA12 (data element I11): 00401 isn't allowed: HIPAA's 837P guide allows 00501. Interchange 000000101.")]
+    [InlineData("ISA", 15, "I", "ISA15 (data element I14): I isn't allowed: HIPAA's 837P guide allows P or T. Interchange 000000101.")]
+    [InlineData("GS", 1, "HP", "GS01 (data element 479): HP isn't allowed: HIPAA's 837P guide allows HC. Group 101, interchange 000000101.")]
+    [InlineData("GS", 7, "T", "GS07 (data element 455): T isn't allowed: HIPAA's 837P guide allows X. Group 101, interchange 000000101.")]
+    [InlineData("GS", 8, "005010X223A2", "GS08 (data element 480): 005010X223A2 isn't allowed: HIPAA's 837P guide allows 005010X222A1. Group 101, interchange 000000101.")]
+    public void Each_HIPAA_list_applies_from_SNIP_2(string segment, int position, string value, string message)
+    {
+        // Each value is one X12 allows, so only HIPAA's list catches it.
+        var isa = Isa("000000101");
+        var gs = Gs("101");
+        if (segment == "ISA") Change(isa, position, value); else Change(gs, position, value);
+        var file = Build(isa, gs, Ts837P("0001"), Ge("1", "101"), Iea("1", "000000101"));
+
+        Assert.Empty(Validate(file, snipLevel: 1));
+        var issue = Assert.Single(Validate(file, snipLevel: 2));
+        Assert.Equal((segment, position, "InvalidCodeValue", message), (issue.Segment, issue.ElementPosition, issue.Code, issue.Message));
+    }
+
+    [Fact]
+    public void Each_segment_is_checked_with_its_own_settings()
+    {
+        // GS.Validate() writes GS08's date format (yyyyMMdd) into its settings. Shared, they'd fail the second ISA09,
+        // which is a valid YYMMDD.
+        var file = Build(
+            Isa("000000101"), Gs("1"), Ts837P("0001"), Ge("1", "1"), Iea("1", "000000101"),
+            Isa("000000102"), Gs("2"), Ts837P("0001"), Ge("1", "2"), Iea("1", "000000102"));
+
+        Assert.Empty(Validate(file, snipLevel: 2));
+    }
+
+    [Fact]
+    public void From_SNIP_2_each_transaction_sets_ST03_must_be_its_groups_GS08()
+    {
+        // An 837P in a group that names the 837I's guide: both the group's GS08 and the mismatch are reported.
+        var gs = Change(Gs("101"), 8, "005010X223A2");
+        var file = Build(Isa("000000101"), gs, Ts837P("0001", st03: "005010X222A1"), Ge("1", "101"), Iea("1", "000000101"));
+
+        Assert.Empty(Validate(file, snipLevel: 1));
+        var issues = Validate(file, snipLevel: 2);
+        Assert.Equal(
+            [
+                ("GS", 8, "InvalidCodeValue",
+                    "GS08 (data element 480): 005010X223A2 isn't allowed: HIPAA's 837P guide allows 005010X222A1. Group 101, interchange 000000101."),
+                ("GS", 8, EnvelopeCodes.ImplementationReferenceMismatch,
+                    "ST03 005010X222A1 of transaction set 0001 doesn't match GS08 005010X223A2 of group 101. Interchange 000000101."),
+            ],
+            Rows(issues));
+        Assert.Equal([null, "0001"], issues.Select(issue => issue.TransactionSetControlNumber));
+    }
+
+    [Fact]
+    public void An_empty_ST03_isnt_a_mismatch()
+    {
+        // X12: without ST03, the group's GS08 applies. HIPAA requiring ST03 is IsValid's to say, on the transaction set.
+        var file = Build(Isa("000000101"), Gs("101"), Ts837P("0001", st03: null), Ge("1", "101"), Iea("1", "000000101"));
+
+        Assert.Empty(Validate(file, snipLevel: 2));
     }
 
     [Fact]
@@ -156,11 +262,11 @@ public sealed class EnvelopeValidatorTests
     }
 
     // The validator with the rules the app registers (see ValidationServiceExtensions).
-    private static IReadOnlyList<ValidationIssue> Validate(ParsedFile file) =>
+    private static IReadOnlyList<ValidationIssue> Validate(ParsedFile file, byte snipLevel = Snip1) =>
         new EnvelopeValidator(
                 [new InterchangeTrailerRule()],
-                [new GroupTrailerRule(), new UniqueTransactionControlNumberRule()])
-            .Validate(file, Snip1);
+                [new GroupTrailerRule(), new UniqueTransactionControlNumberRule(), new ImplementationReferenceRule()])
+            .Validate(file, snipLevel);
 
     private static IEnumerable<(string?, int?, string, string)> Rows(IEnumerable<ValidationIssue> issues) =>
         issues.Select(issue => (issue.Segment, issue.ElementPosition, issue.Code, issue.Message));
@@ -173,15 +279,36 @@ public sealed class EnvelopeValidatorTests
         return builder.Build();
     }
 
-    private static ISA Isa(string isa13) => new() { InterchangeControlNumber_13 = isa13 };
+    // Valid envelope segments, as HIPAA's 837P wants them, with the control numbers each test chooses.
+    private static ISA Isa(string isa13) =>
+        Segment<ISA>($"ISA*00*          *00*          *ZZ*SUBMITTER      *ZZ*RECEIVER       *241201*1200*^*00501*{isa13}*0*T*:");
 
-    private static GS Gs(string gs06) => new() { GroupControlNumber_6 = gs06 };
+    private static GS Gs(string gs06) => Segment<GS>($"GS*HC*SUBMITTER*RECEIVER*20241201*1200*{gs06}*X*005010X222A1");
 
-    private static TS837P Ts837P(string st02) => new() { ST = new ST { TransactionSetControlNumber_02 = st02 } };
+    private static TS837P Ts837P(string st02, string? st03 = null) =>
+        new() { ST = new ST { TransactionSetControlNumber_02 = st02, ImplementationConventionPreference_03 = st03 } };
 
-    private static GE Ge(string ge01, string ge02) => new() { NumberOfIncludedSets_1 = ge01, GroupControlNumber_2 = ge02 };
+    private static GE Ge(string ge01, string ge02) => Segment<GE>($"GE*{ge01}*{ge02}");
 
-    private static IEA Iea(string iea01, string iea02) => new() { NumberOfIncludedGroups_1 = iea01, InterchangeControlNumber_2 = iea02 };
+    private static IEA Iea(string iea01, string iea02) => Segment<IEA>($"IEA*{iea01}*{iea02}");
+
+    // A segment from its X12 text, as the reader fills it: element N goes into the property whose name ends in _N.
+    private static T Segment<T>(string text) where T : new()
+    {
+        var segment = new T();
+        var elements = text.Split('*');
+        for (var position = 1; position < elements.Length; position++)
+            Change(segment, position, elements[position]);
+        return segment;
+    }
+
+    // One element of a segment, e.g. Change(isa, 12, "00204") for ISA12.
+    private static T Change<T>(T segment, int position, string value)
+    {
+        var property = typeof(T).GetProperties().Single(p => p.Name.EndsWith($"_{position}") || p.Name.EndsWith($"_{position:00}"));
+        property.SetValue(segment, value);
+        return segment;
+    }
 
     private static ReaderErrorContext ReaderError(ReaderErrorCode code, string message, string? st02 = null) =>
         new(new Exception(message), code, 0, st02 is null ? null : new MessageErrorContext("275", st02, "005010", "X215", ""));

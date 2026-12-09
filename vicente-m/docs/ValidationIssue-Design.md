@@ -164,7 +164,10 @@ IngestionService.IngestAsync(file)                           Code stored
 │
 ├─ Judge the envelope: EnvelopeValidator, before any transaction (§7)
 │     ├─ no ISA at all (a CSV) ............................. InterchangeHeaderMissing
+│     ├─ an element wrong, e.g. GS04 210929 ................ EdiFabric's element codes
+│     ├─ from SNIP 2, off HIPAA's list (ISA12 00204) ....... InvalidCodeValue
 │     ├─ a trailer missing, or not matching its header ..... §7's codes
+│     ├─ from SNIP 2, ST03 not its group's GS08 ............ ImplementationReferenceMismatch
 │     └─ any issue? by default, stop: no transaction is validated or mapped
 │
 ├─ Validate the 837P: EdiFabricValidator
@@ -188,6 +191,9 @@ How each of our own codes fills the row:
 | `EmptyFile` | after Parse | `IngestionService`, when the parser found nothing at all | null | null | `TestClaimPaymentEmpty.edi`: "The file contains no transaction sets." |
 | `UnmappableTransaction` | Map | `IngestionService`, when [`ClaimMapper`](../src/EdiConsole/Mapping/ClaimMapper.cs) throws `InvalidDataException` | the transaction's ST02 | null | none: a safety net for a valid 837P that lacks a value the model needs. The message names it, e.g. "2010AA NM109 (billing provider NPI) is missing." |
 
+The `UnsupportedTransaction` and `Unreadable` examples come from a run at SNIP 1. At the default level 4, those two
+files have GS08 values that aren't on HIPAA's list, so they stop at the envelope and store only envelope rows (§7).
+
 None of these problems points at a segment or an element, so they only use the top of the row: **with ST02 they look
 like transaction-level rows; without it, they point at the file as a whole.** The shape can't tell `UnsupportedTransaction`
 (ours) from `SegmentsCountNotMatching` (EdiFabric's), so **`Code` is what tells the source apart**: these five codes
@@ -197,7 +203,7 @@ The full key, with the file level and the envelope added:
 
 | `TransactionSetControlNumber` | `Segment` | `ElementPosition` | Points at | Codes |
 |:-:|:-:|:-:|---|---|
-| any | `ISA`, `IEA`, `GS` or `GE` | any | **the envelope** (§7) | the envelope's codes |
+| any | `ISA`, `IEA`, `GS` or `GE` | any | **the envelope** (§7) | the envelope's codes; EdiFabric's element codes |
 | □ | □ | □ | **the file**: no transaction identified | `EmptyFile`, `UnexpectedItem`; `Unreadable` when no ST02 was found |
 | ■ | □ | □ | **one transaction** | EdiFabric's transaction codes, `UnsupportedTransaction`, `Unreadable`, `UnmappableTransaction` |
 | ■ | ■ | □ | **one segment** | EdiFabric's segment codes |
@@ -221,13 +227,19 @@ Its output on the sample run:
 
 ```
 Id  Code                      Level
-1   SegmentsCountNotMatching  transaction
-2   InvalidCodeValue          element
-3   UnexpectedSegment         segment
-4   UnsupportedTransaction    transaction
-5   UnsupportedTransaction    transaction
-6   Unreadable                transaction
-7   EmptyFile                 file
+1   InvalidCodeValue          envelope
+2   InvalidCodeValue          envelope
+3   InvalidCodeValue          envelope
+4   InvalidDate               envelope
+5   SegmentsCountNotMatching  transaction
+6   InvalidCodeValue          element
+7   UnexpectedSegment         segment
+8   InvalidCodeValue          envelope
+9   InvalidCodeValue          envelope
+10  InvalidCodeValue          envelope
+11  InvalidCodeValue          envelope
+12  InvalidCodeValue          envelope
+13  EmptyFile                 file
 ```
 
 ## 6. Duplicates: no rows at all
@@ -238,14 +250,14 @@ the dedupe step, before parsing. It never creates an `IngestedFile`, so there's 
 
 ```
 samples/  (9 files, in processing order)      IngestedFiles  (8 rows)
-837-sample-file-2.edi                     →   1  Accepted   1 claim
+837-sample-file-2.edi                     →   1  Rejected   4 issues   envelope: ISA07, ISA12, GS01, GS04 (§7)
 837-sample-file-unexpected-segment.edi    →   2  Rejected   3 issues   the three rows of §4
 837-sample-file.edi                       →   3  Accepted   2 claims   SHA-256 93cb52a64ed1…
-837-sample.edi                            →   4  Rejected   1 issue    UnsupportedTransaction (an 837D)
-837i-sample.edi                           →   5  Rejected   1 issue    UnsupportedTransaction (an 837I)
+837-sample.edi                            →   4  Rejected   1 issue    envelope: GS08 005010X224A2 (an 837D)
+837i-sample.edi                           →   5  Rejected   1 issue    envelope: GS08 005010X223A2 (an 837I)
 837p-sample.edi                           →   no row: Duplicate        SHA-256 93cb52a64ed1…, the same bytes as row 3
 ClaimPayment.edi                          →   6  Accepted   1 claim
-sample_275_with_attachment.edi            →   7  Rejected   1 issue    Unreadable
+sample_275_with_attachment.edi            →   7  Rejected   3 issues   envelope: ISA12, GS01, GS08
 TestClaimPaymentEmpty.edi                 →   8  Rejected   1 issue    EmptyFile
 ```
 
@@ -279,13 +291,23 @@ columns, in a way that keeps them recognisable:
 | Column | In an envelope row |
 |---|---|
 | `Segment` | `ISA`, `IEA`, `GS` or `GE`, always: that's the marker. No other row has these values, because EdiFabric's `IsValid` only sees ST…SE |
-| `ElementPosition` | the element at fault (2 for IEA02); null when a whole segment is missing, and for a repeated ST02 |
-| `TransactionSetControlNumber` | null, except for a repeated ST02, which it names |
+| `ElementPosition` | the element at fault (2 for IEA02, 8 for GS08); null when a whole segment is missing, and for a repeated ST02 |
+| `TransactionSetControlNumber` | null, except for a repeated ST02 and an ST03 that doesn't match GS08, which name the transaction |
 | `SegmentPosition`, `LoopId` | null: they describe places inside a transaction |
 | `Message` | what's wrong, naming the interchange (ISA13) and, for a group, the group (GS06) |
 
-The codes, all ours ([`EnvelopeCodes`](../src/EdiConsole/Validation/Envelope/EnvelopeCodes.cs)). The examples come
-from edited copies of the samples (2026-12-08) and from the tests:
+**A problem inside one element** keeps EdiFabric's element code, as a transaction's rows do.
+[`EnvelopeSegmentCheck`](../src/EdiConsole/Validation/Envelope/EnvelopeSegmentCheck.cs) calls EdiFabric's
+`Validate()` on each ISA, GS, GE and IEA, one segment at a time. The examples come from the sample run (2026-12-09):
+
+| From | `Validate()` checks | Example |
+|---|---|---|
+| SNIP 1 | every element is present, has the right length and type (number, date, time), and holds a code from X12's list | `837-sample-file-2.edi`, `GS`, 4, `InvalidDate`: "GS04 (data element 373): Invalid date 210929 - date format must be yyyyMMdd. Group 000000001, interchange 000000001." |
+| SNIP 2 | also HIPAA's values, where HIPAA narrows X12's list: ISA05, ISA07, ISA12, ISA15, GS01, GS07, GS08 ([`HipaaEnvelopeCodes`](../src/EdiConsole/Validation/Envelope/HipaaEnvelopeCodes.cs), with its sources). The message names what HIPAA allows | `837-sample-file-2.edi`, `ISA`, 12, `InvalidCodeValue`: "ISA12 (data element I11): 00204 isn't allowed: HIPAA's 837P guide allows 00501. Interchange 000000001." |
+
+**A problem between segments** gets a code of ours
+([`EnvelopeCodes`](../src/EdiConsole/Validation/Envelope/EnvelopeCodes.cs)). The examples come from edited copies of
+the samples (2026-12-08) and from the tests:
 
 | Code | `Segment`, element | When | Example message |
 |---|---|---|---|
@@ -297,16 +319,20 @@ from edited copies of the samples (2026-12-08) and from the tests:
 | `GroupControlNumberMismatch` | `GE`, 2 | GE02 isn't the GS06 it closes | "GE02 999 doesn't match GS06 101. Interchange 000000101." |
 | `TransactionCountMismatch` | `GE`, 1 | GE01 isn't the number of transactions in the group | "GE01 says 2 transaction set(s); group 101 has 1. Interchange 000000101." |
 | `DuplicateMessageControlNumber` | `GS`, with the repeated ST02 | two transactions in one group share an ST02. EdiFabric's own name for it, from its error codes | "ST02 1239 appears 2 times in group 101. Interchange 000000101." |
+| `ImplementationReferenceMismatch` | `GS`, 8, with that transaction's ST02 | from SNIP 2: a transaction's ST03 names another guide than its group's GS08 | "ST03 005010X222A1 of transaction set 0001 doesn't match GS08 005010X223A2 of group 101. Interchange 000000101." |
 
 The reader's problems outside any transaction, such as `Unreadable` for "GS was not found.", count as envelope issues
 too. They have no `Segment`, so the key above shows them at the file level.
 
-Two behaviours worth knowing:
+Worth knowing:
 
 - **A trailer the reader never reached isn't reported missing.** EdiFabric's reader stops at its first error, so for
   `sample_275_with_attachment.edi` it never returns the GE and IEA that follow the 275
-  ([ReaderStopsTests](../tests/EdiConsole.Tests/InterestingThingsAboutEdiFabric/ReaderStopsTests.cs)). Its only row is
-  still `Unreadable`.
+  ([ReaderStopsTests](../tests/EdiConsole.Tests/InterestingThingsAboutEdiFabric/ReaderStopsTests.cs)). At SNIP 1 its
+  only row is still `Unreadable`.
+- **ST03 is compared with GS08 only for 837Ps.** The parser keeps no ST for any other transaction set: it's rejected for
+  its own reason, and from SNIP 2 its GS08 is off HIPAA's list anyway. So the 275's ST03 `005010X215` against its GS08
+  `008010` isn't reported; its GS08 is.
 - **A bad envelope stops the file**, by default: its transactions aren't validated, so all its rows are envelope rows.
   With `Ingestion:StopOnEnvelopeIssues=false` they're validated too. A copy of
   `837-sample-file-unexpected-segment.edi` with IEA02 changed gets 1 row by default, and 4 with the setting off: the

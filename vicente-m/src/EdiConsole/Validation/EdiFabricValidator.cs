@@ -21,7 +21,7 @@ namespace EdiConsole.Validation;
 /// </para>
 /// <para>
 /// Scope: one transaction, ST through SE (including SE01 and SE02 = ST02). It never sees the envelope around it
-/// (ISA, GS, GE, IEA), so envelope checks at any SNIP level are not done here, nor anywhere yet.
+/// (ISA, GS, GE, IEA): <see cref="Envelope.EnvelopeValidator"/> judges that, before any transaction set.
 /// </para>
 /// </remarks>
 public sealed class EdiFabricValidator : ITransactionValidator
