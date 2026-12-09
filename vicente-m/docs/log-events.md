@@ -32,6 +32,7 @@ IDs are grouped by area:
 | 306 | TransactionUnmappable | Warning | A transaction is valid, but a required value is missing, so it can't be mapped. It's stored as an issue. | Read its issue in `ValidationIssues`. The file lacks data our model needs. |
 | 307 | FileDecided | Debug | The file is Accepted or Rejected, with its counts. | None. |
 | 308 | FileSaved | Debug | The `IngestedFiles` row was written. | Look it up by its `Id`. |
+| 309 | EnvelopeInvalid | Debug | The envelope (ISA, GS, GE, IEA) has issues. They're stored. The event says whether the transaction sets were validated anyway (`Ingestion:StopOnEnvelopeIssues` = `false`). | Read the rows whose `Segment` is ISA, IEA, GS or GE in `ValidationIssues`. |
 | 401 | ItemRead | Debug | The EDI reader yielded an item: ISA, GS, a transaction, GE or IEA. | None. |
 | 402 | UnexpectedItem | Warning | The reader yielded something the parser doesn't handle. It's stored as an issue. | Report it: the reader or the file type may be new. |
 | 501 | FolderNotFound | Error | The local folder doesn't exist. The event shows the setting and the full path it resolved to. | Fix `FileSource:Folder`, or start the app from the folder the relative path expects. |

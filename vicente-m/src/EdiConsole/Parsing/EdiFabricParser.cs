@@ -18,9 +18,8 @@ namespace EdiConsole.Parsing;
 /// structured issues (segment, position, code). Reducing them to a string here would lose that detail.
 /// </para>
 /// <para>
-/// The envelope (ISA, GS, GE, IEA) is kept, but not judged here, nor anywhere yet: the trailers' control numbers and
-/// counts are never checked, and neither are the ISA and GS fields (e.g. GS01 = HC, GS08 = 005010X222A1). A file with
-/// a wrong envelope but a valid 837P is accepted (e.g. samples/837-sample-file-2.edi).
+/// The envelope (ISA, GS, GE, IEA) is kept, not judged: the envelope validator judges it, before any transaction set
+/// is validated.
 /// </para>
 /// <para>
 /// The license must be set before the first read (Program.cs does it at startup).

@@ -7,7 +7,7 @@
 > [`samples/`](../samples) at SNIP level 4 (2026-11-17).
 >
 > **Related**, in local notes outside the repository: `EdiFabric-Validation-Errors.md` (the full tour of EdiFabric's
-> error tree) and `Validation-Layer-Design.md` (the envelope checks we don't do yet).
+> error tree) and `Validation-Layer-Design.md` (the design of the envelope checks).
 
 1. [The tree EdiFabric reports](#1-the-tree-edifabric-reports)
 2. [The three levels side by side](#2-the-three-levels-side-by-side)
@@ -15,6 +15,7 @@
 4. [Telling the level from the nulls](#4-telling-the-level-from-the-nulls)
 5. [Other problems in the pipeline](#5-other-problems-in-the-pipeline)
 6. [Duplicates: no rows at all](#6-duplicates-no-rows-at-all)
+7. [Envelope rows](#7-envelope-rows)
 
 ## 1. The tree EdiFabric reports
 
@@ -161,6 +162,11 @@ IngestionService.IngestAsync(file)                           Code stored
 │     ├─ anything else, or an item with nowhere to go ...... UnexpectedItem
 │     └─ no items at all (an empty file) ................... EmptyFile
 │
+├─ Judge the envelope: EnvelopeValidator, before any transaction (§7)
+│     ├─ no ISA at all (a CSV) ............................. InterchangeHeaderMissing
+│     ├─ a trailer missing, or not matching its header ..... §7's codes
+│     └─ any issue? by default, stop: no transaction is validated or mapped
+│
 ├─ Validate the 837P: EdiFabricValidator
 │     └─ invalid ........................................... EdiFabric's codes (§1–§4)
 │
@@ -185,12 +191,13 @@ How each of our own codes fills the row:
 None of these problems points at a segment or an element, so they only use the top of the row: **with ST02 they look
 like transaction-level rows; without it, they point at the file as a whole.** The shape can't tell `UnsupportedTransaction`
 (ours) from `SegmentsCountNotMatching` (EdiFabric's), so **`Code` is what tells the source apart**: these five codes
-are ours, and any other code is EdiFabric's. That's why `Code` is a string and not an enum.
+and the envelope's (§7) are ours, and any other code is EdiFabric's. That's why `Code` is a string and not an enum.
 
-The full key, with the file level added:
+The full key, with the file level and the envelope added:
 
 | `TransactionSetControlNumber` | `Segment` | `ElementPosition` | Points at | Codes |
 |:-:|:-:|:-:|---|---|
+| any | `ISA`, `IEA`, `GS` or `GE` | any | **the envelope** (§7) | the envelope's codes |
 | □ | □ | □ | **the file**: no transaction identified | `EmptyFile`, `UnexpectedItem`; `Unreadable` when no ST02 was found |
 | ■ | □ | □ | **one transaction** | EdiFabric's transaction codes, `UnsupportedTransaction`, `Unreadable`, `UnmappableTransaction` |
 | ■ | ■ | □ | **one segment** | EdiFabric's segment codes |
@@ -200,9 +207,10 @@ The same rule in SQL:
 
 ```sql
 SELECT Id, Code,
-       CASE WHEN TransactionSetControlNumber IS NULL THEN 'file'
-            WHEN Segment IS NULL                     THEN 'transaction'
-            WHEN ElementPosition IS NULL             THEN 'segment'
+       CASE WHEN Segment IN ('ISA', 'IEA', 'GS', 'GE')  THEN 'envelope'
+            WHEN TransactionSetControlNumber IS NULL    THEN 'file'
+            WHEN Segment IS NULL                        THEN 'transaction'
+            WHEN ElementPosition IS NULL                THEN 'segment'
             ELSE 'element'
        END AS Level
 FROM ValidationIssues
@@ -261,3 +269,45 @@ Worth knowing:
   bytes, so any later empty file, whatever its name, is reported as `Duplicate`, not `EmptyFile`.
 - The only other outcome without rows is a file that **FAILED**: an exception such as an I/O or database error. Nothing
   is stored for it (the save is a single `SaveChanges`), so the next run tries it again.
+
+## 7. Envelope rows
+
+Before any transaction is validated, [`EnvelopeValidator`](../src/EdiConsole/Validation/Envelope/EnvelopeValidator.cs)
+judges the envelope: each interchange (ISA…IEA) and each functional group (GS…GE) in it. Its rows use the same
+columns, in a way that keeps them recognisable:
+
+| Column | In an envelope row |
+|---|---|
+| `Segment` | `ISA`, `IEA`, `GS` or `GE`, always: that's the marker. No other row has these values, because EdiFabric's `IsValid` only sees ST…SE |
+| `ElementPosition` | the element at fault (2 for IEA02); null when a whole segment is missing, and for a repeated ST02 |
+| `TransactionSetControlNumber` | null, except for a repeated ST02, which it names |
+| `SegmentPosition`, `LoopId` | null: they describe places inside a transaction |
+| `Message` | what's wrong, naming the interchange (ISA13) and, for a group, the group (GS06) |
+
+The codes, all ours ([`EnvelopeCodes`](../src/EdiConsole/Validation/Envelope/EnvelopeCodes.cs)). The examples come
+from edited copies of the samples (2026-12-08) and from the tests:
+
+| Code | `Segment`, element | When | Example message |
+|---|---|---|---|
+| `InterchangeHeaderMissing` | `ISA` | the reader found no ISA, so the file can't be read as X12 | a CSV: "The reader found no ISA segment, so the file can't be read as X12. Reader: ImproperEndOfFile: Reached the end of the stream but did not find a valid X12 document." |
+| `InterchangeTrailerMissing` | `IEA` | an interchange has no IEA | "Interchange 000000101 has no IEA: the file may be cut off." |
+| `InterchangeControlNumberMismatch` | `IEA`, 2 | IEA02 isn't the ISA13 it closes | "IEA02 000000999 doesn't match ISA13 000000905." |
+| `GroupCountMismatch` | `IEA`, 1 | IEA01 isn't the number of groups | "IEA01 says 2 functional group(s); interchange 000000101 has 1." |
+| `GroupTrailerMissing` | `GE` | a group has no GE | "Group 101 has no GE. Interchange 000000101." |
+| `GroupControlNumberMismatch` | `GE`, 2 | GE02 isn't the GS06 it closes | "GE02 999 doesn't match GS06 101. Interchange 000000101." |
+| `TransactionCountMismatch` | `GE`, 1 | GE01 isn't the number of transactions in the group | "GE01 says 2 transaction set(s); group 101 has 1. Interchange 000000101." |
+| `DuplicateMessageControlNumber` | `GS`, with the repeated ST02 | two transactions in one group share an ST02. EdiFabric's own name for it, from its error codes | "ST02 1239 appears 2 times in group 101. Interchange 000000101." |
+
+The reader's problems outside any transaction, such as `Unreadable` for "GS was not found.", count as envelope issues
+too. They have no `Segment`, so the key above shows them at the file level.
+
+Two behaviours worth knowing:
+
+- **A trailer the reader never reached isn't reported missing.** EdiFabric's reader stops at its first error, so for
+  `sample_275_with_attachment.edi` it never returns the GE and IEA that follow the 275
+  ([ReaderStopsTests](../tests/EdiConsole.Tests/InterestingThingsAboutEdiFabric/ReaderStopsTests.cs)). Its only row is
+  still `Unreadable`.
+- **A bad envelope stops the file**, by default: its transactions aren't validated, so all its rows are envelope rows.
+  With `Ingestion:StopOnEnvelopeIssues=false` they're validated too. A copy of
+  `837-sample-file-unexpected-segment.edi` with IEA02 changed gets 1 row by default, and 4 with the setting off: the
+  envelope row plus the three of §4.

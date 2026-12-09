@@ -100,6 +100,11 @@ If the folder doesn't exist, the app stops and prints the full path it tried.
 - `FileSource:SearchPattern` (default `*.edi`) selects which files are read. Subfolders are not searched.
 - `Ingestion:SnipLevel` (default `4`, in `appsettings.json`) is the SNIP level EdiFabric validates at, 1–4.
   Example: `dotnet run --project src/EdiConsole -- --Ingestion:SnipLevel=1`.
+- `Ingestion:StopOnEnvelopeIssues` (default `true`, in `appsettings.json`) decides what happens when a file's envelope
+  (ISA, GS, GE, IEA) has issues. With `true`, the file is rejected with those issues only, and its transactions
+  aren't validated. With `false`, they're validated too, which gives a complete report for a sender who is fixing a
+  file. The file is rejected either way.
+  Example: `dotnet run --project src/EdiConsole -- --Ingestion:StopOnEnvelopeIssues=false`.
 
 ## Logging
 

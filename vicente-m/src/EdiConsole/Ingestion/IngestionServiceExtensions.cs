@@ -12,7 +12,7 @@ public static class IngestionServiceExtensions
 {
     /// <summary>
     /// Registers the ingestion workflow: the facade and its options, plus everything the facade runs
-    /// (the file source, the parser, the validator, the mapper and the database).
+    /// (the file source, the parser, the validators and their rules, the mapper and the database).
     /// </summary>
     public static IServiceCollection AddIngestion(this IServiceCollection services, IConfiguration configuration)
     {
@@ -25,9 +25,9 @@ public static class IngestionServiceExtensions
         // Stateless: one instance for the whole run.
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IEdiParser, EdiFabricParser>();
-        services.AddSingleton<ITransactionValidator, EdiFabricValidator>();
         services.AddSingleton<IClaimMapper, ClaimMapper>();
 
+        services.AddValidation();
         services.AddFileSource();
         services.AddEdiPersistence(configuration);
 

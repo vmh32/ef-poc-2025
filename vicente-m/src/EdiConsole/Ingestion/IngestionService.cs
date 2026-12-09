@@ -6,6 +6,7 @@ using EdiConsole.Parsing;
 using EdiConsole.Persistence;
 using EdiConsole.Sourcing;
 using EdiConsole.Validation;
+using EdiConsole.Validation.Envelope;
 using EdiFabric.Framework.Readers;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -13,8 +14,8 @@ using Microsoft.Extensions.Options;
 namespace EdiConsole.Ingestion;
 
 /// <summary>
-/// The facade: ingests one file from start to finish (read, hash, dedupe, parse, validate, map, save)
-/// and applies the policy: a file is accepted only if everything in it is valid.
+/// The facade: ingests one file from start to finish (read, hash, dedupe, parse, judge the envelope, validate, map,
+/// save) and applies the policy: a file is accepted only if everything in it is valid.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -26,13 +27,15 @@ namespace EdiConsole.Ingestion;
 /// written.
 /// </para>
 /// <para>
-/// Not validated yet: the envelope (ISA/GS/GE/IEA, SNIP 1–2) and SNIP 5–7. Only each transaction (ST…SE) is
-/// validated, through EdiFabric at SNIP 1–4.
+/// The envelope is judged first: by default, a bad envelope stops the file before any transaction set is validated
+/// (<see cref="IngestionOptions.StopOnEnvelopeIssues"/>). Then each transaction set (ST…SE) is validated through
+/// EdiFabric at SNIP 1–4. Not validated yet: the ISA and GS fields themselves, and SNIP 5–7.
 /// </para>
 /// </remarks>
 public sealed class IngestionService(
     IEdiFileSource source,
     IEdiParser parser,
+    IEnvelopeValidator envelopeValidator,
     ITransactionValidator validator,
     IClaimMapper mapper,
     IIngestionStore store,
@@ -88,16 +91,19 @@ public sealed class IngestionService(
         ingestedFile.InterchangeControlNumber = firstIsa?.InterchangeControlNumber_13;
         ingestedFile.UsageIndicator = firstIsa?.UsageIndicator_15;
 
-        foreach (var problem in parsedFile.Problems)                                     // outside any transaction set, e.g. no ISA
-        {
-            issues.Add(new ValidationIssue { Code = problem.Code, Message = problem.Message });
-            logger.TransactionNotProcessed(null, problem.Code);
-        }
+        // 5. Judge the envelope, before any transaction set. A bad one stops the file here, unless the settings say
+        // to validate the transaction sets anyway, for a complete report.
+        var envelopeIssues = envelopeValidator.Validate(parsedFile, snipLevel);
+        issues.AddRange(envelopeIssues);
+        var stopHere = envelopeIssues.Count > 0 && options.Value.StopOnEnvelopeIssues;
+        if (envelopeIssues.Count > 0)
+            logger.EnvelopeInvalid(envelopeIssues.Count, transactionsValidated: !stopHere);
 
-        // 5. Validate and map each transaction set. Validation goes on after the first invalid one, so a rejection
+        // 6. Validate and map each transaction set. Validation goes on after the first invalid one, so a rejection
         // lists every problem in the file, not just the first.
+        IEnumerable<ParsedTransaction> toValidate = stopHere ? [] : parsedFile.Transactions;
         var transactionCount = 0;
-        foreach (var parsed in parsedFile.Transactions)
+        foreach (var parsed in toValidate)
         {
             transactionCount++;
 
@@ -140,12 +146,12 @@ public sealed class IngestionService(
             }
         }
 
-        if (transactionCount == 0 && parsedFile.Problems.Count == 0)                     // nothing at all, e.g. an empty file
+        if (!parsedFile.Transactions.Any() && issues.Count == 0)                         // nothing at all, e.g. an empty file
         {
             issues.Add(new ValidationIssue { Code = EmptyFileCode, Message = "The file contains no transaction sets." });
         }
 
-        // 6. Decide: all or nothing.
+        // 7. Decide: all or nothing.
         if (issues.Count == 0)
         {
             ingestedFile.Status = IngestionStatus.Accepted;
@@ -162,11 +168,11 @@ public sealed class IngestionService(
         ingestedFile.CompletedAt = timeProvider.GetUtcNow();
         logger.FileDecided(ingestedFile.Status, transactionCount, ingestedFile.ClaimCount, ingestedFile.ErrorCount);
 
-        // 7. Save the file with its claims or issues, in one SaveChanges.
+        // 8. Save the file with its claims or issues, in one SaveChanges.
         await store.SaveAsync(ingestedFile, cancellationToken);
         logger.FileSaved(ingestedFile.Id);                                               // the row to look up in the database
 
-        // 8. Report.
+        // 9. Report.
         var outcome = ingestedFile.Status == IngestionStatus.Accepted ? IngestionOutcome.Accepted : IngestionOutcome.Rejected;
         return new IngestionResult(file.Name, outcome, ingestedFile.ClaimCount, ingestedFile.ErrorCount);
     }

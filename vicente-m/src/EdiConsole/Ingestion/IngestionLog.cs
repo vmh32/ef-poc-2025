@@ -72,4 +72,8 @@ internal static partial class IngestionLog
 
     [LoggerMessage(EventId = 308, EventName = "FileSaved", Level = LogLevel.Debug, Message = "Saved as IngestedFiles.Id {IngestedFileId}")]
     public static partial void FileSaved(this ILogger logger, long ingestedFileId);
+
+    [LoggerMessage(EventId = 309, EventName = "EnvelopeInvalid", Level = LogLevel.Debug,
+        Message = "Envelope invalid: {IssueCount} issue(s); transaction sets validated anyway: {TransactionsValidated}")]
+    public static partial void EnvelopeInvalid(this ILogger logger, int issueCount, bool transactionsValidated);
 }
