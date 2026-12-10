@@ -27,7 +27,7 @@ public sealed class EnvelopeValidator(
     public IReadOnlyList<ValidationIssue> Validate(ParsedFile file, byte snipLevel)
     {
         if (file.Interchanges.Count == 0)                      // an empty file has no problems: the facade reports it
-            return file.Problems.Count == 0 ? [] : [InterchangeHeaderMissing(file.Problems)];
+            return file.Problems.Count == 0 ? [] : [InterchangeHeaderMissing()];
 
         var issues = file.Problems
             .Select(problem => new ValidationIssue { Code = problem.Code, Message = problem.Message })
@@ -78,12 +78,12 @@ public sealed class EnvelopeValidator(
         }
     }
 
-    // One issue for a file with no ISA, carrying the reader's own words (e.g. "ISA was not found.").
-    private static ValidationIssue InterchangeHeaderMissing(IReadOnlyList<ParseProblem> problems) => new()
+    // One issue for a file with no ISA, in place of the reader's problems: for a CSV, "it ends before it's complete"
+    // would only confuse. The reader's own words are logged by the parser (event 403).
+    private static ValidationIssue InterchangeHeaderMissing() => new()
     {
         Segment = "ISA",
         Code = EnvelopeCodes.InterchangeHeaderMissing,
-        Message = "The reader found no ISA segment, so the file can't be read as X12. Reader: " +
-                  string.Join(" ", problems.Select(problem => problem.Message)),
+        Message = "No ISA segment was found, so the file can't be read as X12.",
     };
 }

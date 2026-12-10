@@ -3,6 +3,7 @@ using EdiFabric.Core.ErrorCodes;
 using EdiFabric.Core.Model.Edi;
 using EdiFabric.Core.Model.Edi.ErrorContexts;
 using EdiFabric.Templates.Hipaa5010;
+using Microsoft.Extensions.Logging;
 
 namespace EdiConsole.Validation;
 
@@ -23,19 +24,48 @@ namespace EdiConsole.Validation;
 /// Scope: one transaction, ST through SE (including SE01 and SE02 = ST02). It never sees the envelope around it
 /// (ISA, GS, GE, IEA): <see cref="Envelope.EnvelopeValidator"/> judges that, before any transaction set.
 /// </para>
+/// <para>
+/// <c>IsValid</c> can throw instead of reporting errors: at SNIP 3 and 4, on a claim with no service lines
+/// (see the tests' <c>InterestingThingsAboutEdiFabric/IsValidThrowsTests</c>). The transaction set then gets one
+/// <see cref="NotValidatedCode"/> issue, so its file is rejected instead of failing, and a Warning carries the stack
+/// trace. The issue may be sent to the submitter, so it says only what happened to their transaction set; what
+/// failed inside EdiFabric stays in the log.
+/// </para>
 /// </remarks>
-public sealed class EdiFabricValidator : ITransactionValidator
+public sealed class EdiFabricValidator(ILogger<EdiFabricValidator> logger) : ITransactionValidator
 {
+    /// <summary>The code of the issue stored when <c>IsValid</c> throws.</summary>
+    public const string NotValidatedCode = "NotValidated";
+
     public IReadOnlyList<ValidationIssue> Validate(TS837P transaction, byte snipLevel)
     {
         var settings = new ValidationSettings { ValidationLevel = ToValidationLevel(snipLevel) };
+        var st02 = transaction.ST?.TransactionSetControlNumber_02;
 
-        if (transaction.IsValid(out var result, settings))
+        bool valid;
+        MessageErrorContext result;
+        try
+        {
+            valid = transaction.IsValid(out result, settings);
+        }
+        catch (Exception ex)                                    // EdiFabric's own failure, not a finding about the data
+        {
+            logger.ValidatorFailed(ex, st02, snipLevel);
+            return [NotValidated(st02)];
+        }
+
+        if (valid)
             return [];
 
-        var controlNumber = transaction.ST?.TransactionSetControlNumber_02 ?? result.ControlNumber;   // ST02
-        return ToIssues(result, controlNumber);
+        return ToIssues(result, st02 ?? result.ControlNumber);
     }
+
+    private static ValidationIssue NotValidated(string? st02) => new()
+    {
+        TransactionSetControlNumber = st02,
+        Code = NotValidatedCode,
+        Message = $"Transaction set {st02} couldn't be validated.",
+    };
 
     private static ValidationLevel ToValidationLevel(byte snipLevel) => snipLevel switch
     {

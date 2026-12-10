@@ -45,6 +45,8 @@ public sealed class EdiFabricParser(ILogger<EdiFabricParser> logger) : IEdiParse
             logger.ItemRead(reader.Item?.GetType().Name ?? "null", ControlNumberOf(reader.Item));
             if (!file.Add(reader.Item))                          // kept as a problem, but the reader did something we didn't plan for
                 logger.UnexpectedItem(reader.Item?.GetType().Name ?? "null");
+            if (reader.Item is ReaderErrorContext error)         // kept as a problem in X12 terms; the reader's words go here
+                logger.ReaderStopped(error.ReaderErrorCode.ToString(), error.MessageErrorContext?.ControlNumber, error.Message);
         }
 
         return file.Build();

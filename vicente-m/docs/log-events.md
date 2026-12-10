@@ -12,6 +12,7 @@ IDs are grouped by area:
 | 3xx | One file (the ingestion service) |
 | 4xx | EDI reader |
 | 5xx | File source check at startup |
+| 6xx | Validation |
 
 ## Events
 
@@ -34,13 +35,15 @@ IDs are grouped by area:
 | 308 | FileSaved | Debug | The `IngestedFiles` row was written. | Look it up by its `Id`. |
 | 309 | EnvelopeInvalid | Debug | The envelope (ISA, GS, GE, IEA) has issues. They're stored. The event says whether the transaction sets were validated anyway (`Ingestion:StopOnEnvelopeIssues` = `false`). | Read the rows whose `Segment` is ISA, IEA, GS or GE in `ValidationIssues`. |
 | 401 | ItemRead | Debug | The EDI reader yielded an item: ISA, GS, a transaction, GE or IEA. | None. |
-| 402 | UnexpectedItem | Warning | The reader yielded something the parser doesn't handle. It's stored as an issue. | Report it: the reader or the file type may be new. |
+| 402 | UnexpectedItem | Warning | The reader yielded something the parser doesn't handle. It's stored as an `UnexpectedItem` issue; only this line names the item's type. | Report it: the reader or the file type may be new. |
+| 403 | ReaderStopped | Warning | EdiFabric's reader stopped at an error and read nothing after it. The file is stored with an `Unreadable` issue (or `InterchangeHeaderMissing` when there was no ISA) that says what's wrong in X12 terms; only this line has the reader's own code and words, such as `InvalidSpecOrAssembly` for a 275. | Usually none: the file is rejected and the issue tells the sender why. For `DemoVersion`, `Canceled` or `Unknown`, the cause may be on our side, not in the file (for example the EdiFabric license): fix it. The file is already stored as rejected, so a later run skips it as a duplicate. |
 | 501 | FolderNotFound | Error | The local folder doesn't exist. The event shows the setting and the full path it resolved to. | Fix `FileSource:Folder`, or start the app from the folder the relative path expects. |
 | 502 | BucketNotFound | Error | The bucket doesn't exist on that endpoint. | Create the bucket, or fix `S3Source:BucketName`. moto forgets its buckets when it stops. |
 | 503 | S3Unreachable | Error | Nothing answered at the endpoint. The message ends with the reason, such as a refused connection or an unknown host. | Start moto, or check `S3Source:ServiceUrl` and the network. |
 | 504 | S3RequestNotSent | Error | The SDK couldn't send the request, most often because it found no credentials. The message ends with the SDK's reason, which lists where it looked for credentials. | Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (any values for moto), or use a profile or a role. |
 | 505 | S3CheckFailed | Error | The bucket answered with another error: the HTTP status and the S3 error code. | 403 means the credentials may not read the bucket. Otherwise read the status and the code. |
 | 506 | BucketInAnotherRegion | Error | The bucket exists, but in another region than `S3Source:Region` (S3 answered 301). | Set `S3Source:Region` to the bucket's region: in the S3 console, the bucket's *Properties → AWS Region*. |
+| 601 | ValidatorFailed | Warning | EdiFabric's `IsValid` threw instead of reporting errors. The transaction set is stored with one `NotValidated` issue, so the file is rejected. The issue doesn't say why; the exception attached here does. | A fault in EdiFabric's template. Known case: at SNIP 3 and 4, a claim with no service lines (2400), for example when its LX is missing; at SNIP 1 and 2 the same file gets EdiFabric's errors instead. |
 
 ## How the tests keep the codes honest
 

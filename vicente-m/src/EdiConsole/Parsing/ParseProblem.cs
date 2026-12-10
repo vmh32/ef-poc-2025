@@ -5,7 +5,10 @@ namespace EdiConsole.Parsing;
 /// <see cref="Domain.Tracking.ValidationIssue"/>, copying <see cref="Code"/> and <see cref="Message"/> as they are.
 /// </summary>
 /// <param name="Code">A stable code to store and query, one of the constants below. Never reworded.</param>
-/// <param name="Message">A human-readable explanation. Free to be reworded.</param>
+/// <param name="Message">
+/// A human-readable explanation. Free to be reworded, but it may be sent to the submitter: X12 terms only, never
+/// EdiFabric's reader codes or words, or .NET type names. Those go to the log.
+/// </param>
 public sealed record ParseProblem(string Code, string Message)
 {
     /// <summary>A transaction set that isn't an 837P, e.g. an 837I.</summary>

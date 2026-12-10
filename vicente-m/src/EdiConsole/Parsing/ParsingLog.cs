@@ -14,4 +14,10 @@ internal static partial class ParsingLog
     // Rejected visibly as an issue too; a warning because it means the reader did something we didn't plan for.
     [LoggerMessage(EventId = 402, EventName = "UnexpectedItem", Level = LogLevel.Warning, Message = "Reader yielded an unexpected item: {ItemType}")]
     public static partial void UnexpectedItem(this ILogger logger, string itemType);
+
+    // The issue says what's wrong in X12 terms; this keeps the reader's own code and words, which only we need.
+    // A warning: the reader read nothing after it, and codes such as DemoVersion are about us, not the file.
+    [LoggerMessage(EventId = 403, EventName = "ReaderStopped", Level = LogLevel.Warning,
+        Message = "Reader stopped with {ReaderErrorCode} on transaction set {ControlNumber}: {ReaderMessage}")]
+    public static partial void ReaderStopped(this ILogger logger, string readerErrorCode, string? controlNumber, string? readerMessage);
 }

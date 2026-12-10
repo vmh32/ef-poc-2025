@@ -26,16 +26,14 @@ public sealed class EnvelopeValidatorTests
     }
 
     [Fact]
-    public void A_file_with_no_ISA_gets_one_InterchangeHeaderMissing_with_the_readers_words()
+    public void A_file_with_no_ISA_gets_one_InterchangeHeaderMissing_without_the_readers_words()
     {
-        // As for a CSV: the reader returns one error about the file, and nothing else.
+        // As for a CSV: the reader returns one error about the file, and nothing else. Its words are only logged.
         var file = Build(ReaderError(ReaderErrorCode.ImproperEndOfFile, "did not find a valid X12 document."));
 
         var issue = Assert.Single(Validate(file));
         Assert.Equal(("ISA", null, EnvelopeCodes.InterchangeHeaderMissing), (issue.Segment, issue.ElementPosition, issue.Code));
-        Assert.Equal(
-            "The reader found no ISA segment, so the file can't be read as X12. Reader: ImproperEndOfFile: did not find a valid X12 document.",
-            issue.Message);
+        Assert.Equal("No ISA segment was found, so the file can't be read as X12.", issue.Message);
     }
 
     [Fact]
@@ -52,7 +50,8 @@ public sealed class EnvelopeValidatorTests
 
         var issue = Assert.Single(Validate(file));
         Assert.Equal(ParseProblem.Unreadable, issue.Code);
-        Assert.Equal("InvalidInterchangeContent: GS was not found.", issue.Message);
+        Assert.Equal(
+            "The file can't be read: an interchange holds content outside a functional group (GS…GE).", issue.Message);
     }
 
     [Fact]

@@ -94,6 +94,9 @@ public sealed class ParsedFileBuilderTests
         Assert.Equal("987654", transaction.TransactionSetControlNumber);
         Assert.Null(transaction.Transaction);
         Assert.Equal(ParseProblem.UnsupportedTransaction, transaction.Problem?.Code);
+        Assert.Equal(
+            "Transaction set 987654 (837, 005010X223A2) isn't supported: only 837P (005010X222A1) is accepted.",
+            transaction.Problem?.Message);
         Assert.True(file.ReadToEnd);
     }
 
@@ -112,7 +115,9 @@ public sealed class ParsedFileBuilderTests
         var transaction = Assert.Single(file.Transactions);
         Assert.Equal("0001", transaction.TransactionSetControlNumber);
         Assert.Equal(ParseProblem.Unreadable, transaction.Problem?.Code);
-        Assert.Equal("InvalidSpecOrAssembly: No template for the 275.", transaction.Problem?.Message);
+        Assert.Equal(
+            "Transaction set 0001 (275, 005010X215) isn't supported: only 837P (005010X222A1) is accepted.",
+            transaction.Problem?.Message);
         Assert.Null(file.Interchanges[0].Groups[0].Ge);          // the reader stopped before it
         Assert.Null(file.Interchanges[0].Iea);
         Assert.Empty(file.Problems);
@@ -134,11 +139,36 @@ public sealed class ParsedFileBuilderTests
         Assert.Empty(file.Interchanges);
         var problem = Assert.Single(file.Problems);
         Assert.Equal(ParseProblem.Unreadable, problem.Code);
-        Assert.Equal(
-            "ImproperEndOfFile: Reached the end of the stream but did not find a valid X12 document.",
-            problem.Message);
+        Assert.Equal("The file can't be read: it ends before it's complete.", problem.Message);
         Assert.False(file.ReadToEnd);
     }
+
+    // A problem's message may be sent to the submitter. The reader's own code and words name EdiFabric's internals,
+    // so they never reach it, whichever code the reader returns, with or without a transaction set.
+    [Theory]
+    [MemberData(nameof(EveryReaderErrorCode))]
+    public void A_reader_errors_message_never_carries_the_readers_code_or_words(ReaderErrorCode code)
+    {
+        const string readerWords = "Type with attribute was not found in assembly EdiFabric.Templates.Hipaa.";
+        var aboutTheFile = new ReaderErrorContext(new Exception(readerWords), code, 0, null);
+        var aboutATransactionSet = new ReaderErrorContext(
+            new Exception(readerWords), code, 0, new MessageErrorContext("275", "0001", "005010", "X215", ""));
+
+        var messages = new[]
+        {
+            Assert.Single(Build(aboutTheFile).Problems).Message,
+            Assert.Single(Build(Isa("000000001"), Gs("1"), aboutATransactionSet).Transactions).Problem!.Message,
+        };
+
+        Assert.All(messages, message =>
+        {
+            Assert.DoesNotContain(code.ToString(), message);
+            Assert.DoesNotContain("EdiFabric", message);
+            Assert.DoesNotContain("assembly", message);
+        });
+    }
+
+    public static TheoryData<ReaderErrorCode> EveryReaderErrorCode() => [.. Enum.GetValues<ReaderErrorCode>()];
 
     [Fact]
     public void Returns_false_for_a_type_of_item_it_has_no_case_for()
@@ -149,7 +179,7 @@ public sealed class ParsedFileBuilderTests
 
         var problem = Assert.Single(builder.Build().Problems);
         Assert.Equal(ParseProblem.UnexpectedItem, problem.Code);
-        Assert.Equal("Unexpected item from the reader: String.", problem.Message);
+        Assert.Equal("The file has content that couldn't be processed.", problem.Message);   // String: logged only
     }
 
     private static ParsedFile Build(params object[] items)

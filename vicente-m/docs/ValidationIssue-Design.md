@@ -65,6 +65,12 @@ hold the same ST02.<br>
 - **what**, the code from whichever level → `Code`
 - **text** for people → `Message`
 
+**Who reads a row:** it may be sent to the client that sent the file. So `Code` and `Message` talk about X12 and HIPAA
+only: segments, elements, loops, control numbers, guide IDs. They never name EdiFabric, its reader's codes, .NET
+exceptions or our classes. EdiFabric's validation codes and messages are kept because they describe the X12, such as
+`InvalidCodeValue` and "Invalid EDI code MC". What only we need goes to the [log](log-events.md) instead: the reader's
+own words (event 403), and the exception when `IsValid` fails (601).
+
 **Why the rest is dropped:**
 
 - `Value` (segment and element) is raw text from the file and can hold patient data (names, birth dates). When it
@@ -171,7 +177,8 @@ IngestionService.IngestAsync(file)                           Code stored
 │     └─ any issue? by default, stop: no transaction is validated or mapped
 │
 ├─ Validate the 837P: EdiFabricValidator
-│     └─ invalid ........................................... EdiFabric's codes (§1–§4)
+│     ├─ invalid ........................................... EdiFabric's codes (§1–§4)
+│     └─ IsValid throws instead (SNIP 3–4) ................. NotValidated
 │
 ├─ Map it to claims: ClaimMapper
 │     └─ a value the model needs is missing ................ UnmappableTransaction
@@ -185,10 +192,11 @@ How each of our own codes fills the row:
 
 | Code | Found in | Written by | `TransactionSetControlNumber` | `Segment`…`ElementPosition` | Example from the samples |
 |---|---|---|---|---|---|
-| `UnsupportedTransaction` | Parse | [`ParsedFileBuilder`](../src/EdiConsole/Parsing/ParsedFileBuilder.cs), as a [`ParseProblem`](../src/EdiConsole/Parsing/ParseProblem.cs) the facade copies | the transaction's ST02 | null | `837i-sample.edi`, ST02 `987654`: "Unsupported transaction TS837I (005010X223A2): only 837P (005010X222A1) is ingested." |
-| `Unreadable` | Parse | `ParsedFileBuilder`, as a `ParseProblem` | ST02 if EdiFabric found one, else null | null | `sample_275_with_attachment.edi`, ST02 `0001`: "InvalidSpecOrAssembly: Type with attribute'[Message(X12, 005010X215, 275)]' was not found in assembly …" |
-| `UnexpectedItem` | Parse | `ParsedFileBuilder`, as a `ParseProblem` | null | null | none: a safety net for any item the parser has no case for, or one with nowhere to go, such as a GE with no GS before it |
+| `UnsupportedTransaction` | Parse | [`ParsedFileBuilder`](../src/EdiConsole/Parsing/ParsedFileBuilder.cs), as a [`ParseProblem`](../src/EdiConsole/Parsing/ParseProblem.cs) the facade copies | the transaction's ST02 | null | `837i-sample.edi`, ST02 `987654`: "Transaction set 987654 (837, 005010X223A2) isn't supported: only 837P (005010X222A1) is accepted." |
+| `Unreadable` | Parse | `ParsedFileBuilder`, as a `ParseProblem`, in words chosen by the reader's code; log event 403 keeps the reader's own | ST02 if EdiFabric found one, else null | null | `sample_275_with_attachment.edi`, ST02 `0001`: "Transaction set 0001 (275, 005010X215) isn't supported: only 837P (005010X222A1) is accepted." (the reader: `InvalidSpecOrAssembly`, no template for the 275) |
+| `UnexpectedItem` | Parse | `ParsedFileBuilder`, as a `ParseProblem` | null | null | none: a safety net for an item with nowhere to go, such as a GE with no GS before it ("GE 101 has no GS before it."), or one the parser has no case for ("The file has content that couldn't be processed."; log event 402 names its type) |
 | `EmptyFile` | after Parse | `IngestionService`, when the parser found nothing at all | null | null | `TestClaimPaymentEmpty.edi`: "The file contains no transaction sets." |
+| `NotValidated` | Validate | [`EdiFabricValidator`](../src/EdiConsole/Validation/EdiFabricValidator.cs), when EdiFabric's `IsValid` throws instead of reporting errors. The row says only that; log event 601 (`ValidatorFailed`) carries the exception and its stack trace | the transaction's ST02 | null | a copy of `837p-sample.edi` without claim 1000A's LX, at SNIP 4: "Transaction set 1239 couldn't be validated." |
 | `UnmappableTransaction` | Map | `IngestionService`, when [`ClaimMapper`](../src/EdiConsole/Mapping/ClaimMapper.cs) throws `InvalidDataException` | the transaction's ST02 | null | none: a safety net for a valid 837P that lacks a value the model needs. The message names it, e.g. "2010AA NM109 (billing provider NPI) is missing." |
 
 The `UnsupportedTransaction` and `Unreadable` examples come from a run at SNIP 1. At the default level 4, those two
@@ -196,7 +204,7 @@ files have GS08 values that aren't on HIPAA's list, so they stop at the envelope
 
 None of these problems points at a segment or an element, so they only use the top of the row: **with ST02 they look
 like transaction-level rows; without it, they point at the file as a whole.** The shape can't tell `UnsupportedTransaction`
-(ours) from `SegmentsCountNotMatching` (EdiFabric's), so **`Code` is what tells the source apart**: these five codes
+(ours) from `SegmentsCountNotMatching` (EdiFabric's), so **`Code` is what tells the source apart**: these six codes
 and the envelope's (§7) are ours, and any other code is EdiFabric's. That's why `Code` is a string and not an enum.
 
 The full key, with the file level and the envelope added:
@@ -205,7 +213,7 @@ The full key, with the file level and the envelope added:
 |:-:|:-:|:-:|---|---|
 | any | `ISA`, `IEA`, `GS` or `GE` | any | **the envelope** (§7) | the envelope's codes; EdiFabric's element codes |
 | □ | □ | □ | **the file**: no transaction identified | `EmptyFile`, `UnexpectedItem`; `Unreadable` when no ST02 was found |
-| ■ | □ | □ | **one transaction** | EdiFabric's transaction codes, `UnsupportedTransaction`, `Unreadable`, `UnmappableTransaction` |
+| ■ | □ | □ | **one transaction** | EdiFabric's transaction codes, `UnsupportedTransaction`, `Unreadable`, `NotValidated`, `UnmappableTransaction` |
 | ■ | ■ | □ | **one segment** | EdiFabric's segment codes |
 | ■ | ■ | ■ | **one element** | EdiFabric's element codes |
 
@@ -311,7 +319,7 @@ the samples (2026-12-08) and from the tests:
 
 | Code | `Segment`, element | When | Example message |
 |---|---|---|---|
-| `InterchangeHeaderMissing` | `ISA` | the reader found no ISA, so the file can't be read as X12 | a CSV: "The reader found no ISA segment, so the file can't be read as X12. Reader: ImproperEndOfFile: Reached the end of the stream but did not find a valid X12 document." |
+| `InterchangeHeaderMissing` | `ISA` | the reader found no ISA, so the file can't be read as X12 | a CSV: "No ISA segment was found, so the file can't be read as X12." (the reader: `ImproperEndOfFile`, in log event 403) |
 | `InterchangeTrailerMissing` | `IEA` | an interchange has no IEA | "Interchange 000000101 has no IEA: the file may be cut off." |
 | `InterchangeControlNumberMismatch` | `IEA`, 2 | IEA02 isn't the ISA13 it closes | "IEA02 000000999 doesn't match ISA13 000000905." |
 | `GroupCountMismatch` | `IEA`, 1 | IEA01 isn't the number of groups | "IEA01 says 2 functional group(s); interchange 000000101 has 1." |
@@ -321,7 +329,8 @@ the samples (2026-12-08) and from the tests:
 | `DuplicateMessageControlNumber` | `GS`, with the repeated ST02 | two transactions in one group share an ST02. EdiFabric's own name for it, from its error codes | "ST02 1239 appears 2 times in group 101. Interchange 000000101." |
 | `ImplementationReferenceMismatch` | `GS`, 8, with that transaction's ST02 | from SNIP 2: a transaction's ST03 names another guide than its group's GS08 | "ST03 005010X222A1 of transaction set 0001 doesn't match GS08 005010X223A2 of group 101. Interchange 000000101." |
 
-The reader's problems outside any transaction, such as `Unreadable` for "GS was not found.", count as envelope issues
+The reader's problems outside any transaction, such as `Unreadable` for an ST with no GS ("The file can't be read: an
+interchange holds content outside a functional group (GS…GE)."), count as envelope issues
 too. They have no `Segment`, so the key above shows them at the file level.
 
 Worth knowing:

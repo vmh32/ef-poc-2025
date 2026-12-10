@@ -1,3 +1,4 @@
+using EdiFabric.Core.ErrorCodes;
 using EdiFabric.Core.Model.Edi;
 using EdiFabric.Core.Model.Edi.ErrorContexts;
 using EdiFabric.Core.Model.Edi.X12;
@@ -63,20 +64,18 @@ public sealed class ParsedFileBuilder
                     Problem: null));
                 break;
 
-            case EdiMessage other:                          // any other transaction set, e.g. a TS837I
+            case EdiMessage other:                          // any other transaction set, e.g. an 837I
                 AddTransaction(new ParsedTransaction(
                     other.ErrorContext?.ControlNumber,
                     Transaction: null,
                     new ParseProblem(
                         ParseProblem.UnsupportedTransaction,
-                        $"Unsupported transaction {other.GetType().Name} ({other.Version}): only 837P (005010X222A1) is ingested.")));
+                        $"{TransactionSet(other.ErrorContext)} isn't supported: {OnlyOurs}")));
                 break;
 
             case ReaderErrorContext error:                  // the reader returns nothing after its first error
                 _readToEnd = false;
-                var unreadable = new ParseProblem(
-                    ParseProblem.Unreadable,
-                    $"{error.ReaderErrorCode}: {error.Message}");   // EdiFabric's own code, e.g. InvalidSpecOrAssembly
+                var unreadable = new ParseProblem(ParseProblem.Unreadable, Unreadable(error));
                 if (error.MessageErrorContext is { } message)       // about one transaction set, e.g. a 275 (no template)
                     AddTransaction(new ParsedTransaction(message.ControlNumber, Transaction: null, unreadable));
                 else                                                // about the file, e.g. "ISA was not found."
@@ -102,12 +101,36 @@ public sealed class ParsedFileBuilder
             default:                                        // anything else: kept visibly, never ignored silently
                 _problems.Add(new ParseProblem(
                     ParseProblem.UnexpectedItem,
-                    $"Unexpected item from the reader: {item?.GetType().Name ?? "null"}."));
+                    "The file has content that couldn't be processed."));   // the item's type is logged (event 402)
                 return false;
         }
 
         return true;
     }
+
+    private const string OnlyOurs = "only 837P (005010X222A1) is accepted.";
+
+    // A problem's message may be sent to the submitter, so it's written in X12 terms, by the reader's code. The reader's
+    // own code and words name EdiFabric's internals (e.g. "Type with attribute ... was not found in assembly
+    // EdiFabric.Templates.Hipaa"), so the parser logs them instead (event 403).
+    private static string Unreadable(ReaderErrorContext error)
+    {
+        var what = error.MessageErrorContext is { } message ? TransactionSet(message) : "The file";
+        return error.ReaderErrorCode switch
+        {
+            ReaderErrorCode.InvalidSpecOrAssembly => $"{what} isn't supported: {OnlyOurs}",   // e.g. a 275: no template
+            ReaderErrorCode.InvalidControlStructure =>                                         // e.g. a GS with no ISA
+                $"{what} can't be read: its ISA, GS, GE and IEA segments aren't in the order X12 requires.",
+            ReaderErrorCode.InvalidInterchangeContent =>                                       // e.g. an ST with no GS
+                $"{what} can't be read: an interchange holds content outside a functional group (GS…GE).",
+            ReaderErrorCode.ImproperEndOfFile => $"{what} can't be read: it ends before it's complete.",
+            _ => $"{what} can't be read.",                 // Unknown, DemoVersion, Canceled: not about the file's X12
+        };
+    }
+
+    // "Transaction set 987654 (837, 005010X223A2)": its ST02, ST01 and guide, as the reader found them.
+    private static string TransactionSet(MessageErrorContext? message) =>
+        $"Transaction set {message?.ControlNumber} ({message?.Name}, {message?.Edition}{message?.Release})";
 
     /// <summary>The file, once the reader has returned its last item. Whatever is still open is closed without its trailer.</summary>
     public ParsedFile Build()
