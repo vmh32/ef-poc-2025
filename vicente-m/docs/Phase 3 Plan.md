@@ -145,7 +145,7 @@ public interface IValidationRule<in TScope>
 public interface IScope
 {
     TransactionScope Transaction { get; }
-    string? ClaimId => null;                       // CLM01
+    string? PatientControlNumber => null;          // CLM01
 }
 
 // One scope per level: the object at that level (Loop), its parent, and shortcuts to the levels above.
@@ -169,14 +169,14 @@ public sealed record ClaimScope(SubscriberScope Parent, Loop_2000C_837P? Patient
 {
     public SubscriberScope Subscriber => Parent;
     public TransactionScope Transaction => Parent.Transaction;
-    public string? ClaimId => Loop.CLM_ClaimInformation?.PatientControlNumber_01;
+    public string? PatientControlNumber => Loop.CLM_ClaimInformation?.PatientControlNumber_01;
 }
 public sealed record ServiceLineScope(ClaimScope Parent, Loop_2400_837P Loop) : IScope
 {
     public ClaimScope Claim => Parent;
     public SubscriberScope Subscriber => Parent.Subscriber;
     public TransactionScope Transaction => Parent.Transaction;
-    public string? ClaimId => Parent.ClaimId;
+    public string? PatientControlNumber => Parent.PatientControlNumber;
 }
 ```
 
@@ -315,7 +315,7 @@ public static class ScopeIssues
         return new ValidationIssue
         {
             TransactionSetControlNumber = scope.Transaction.Loop.ST.TransactionSetControlNumber_02,
-            ClaimId = scope.ClaimId,
+            PatientControlNumber = scope.PatientControlNumber,
             Segment = id,
             SegmentPosition = position,
             LoopId = loop.Length > 0 ? loop : null,
@@ -331,7 +331,7 @@ public static class ScopeIssues
         string code, string message) => new()
     {
         TransactionSetControlNumber = scope.Transaction.Loop.ST.TransactionSetControlNumber_02,
-        ClaimId = scope.ClaimId,
+        PatientControlNumber = scope.PatientControlNumber,
         Segment = segmentId,
         SegmentPosition = scope.Transaction.Segments[after].Position + 1,
         LoopId = loopId,
@@ -448,7 +448,7 @@ in "Our rules".
    - `TransactionScope.ReportedMissing`, built from `IsValid`'s result (see "A rule").
    - `SegmentIndex` and the `Issue` helpers (see "Where an issue points"). A test checks that the index gives the
      positions `IsValid` reports.
-   - `ValidationIssue.ClaimId` (CLM01): one migration, and the column in
+   - `ValidationIssue.PatientControlNumber` (CLM01, as on `Claim`): one migration, and the column in
      [ValidationIssue-Design.md](ValidationIssue-Design.md).
 3. **SNIP 4 rules.**
    - SBR02 = `18` requires subscriber NM102 = `1`, and the subscriber's DMG.
@@ -498,7 +498,7 @@ in "Our rules".
   pointer's component (`SV107-2`).
 - Positions follow EdiFabric's count, the tree in template order, so all the rows of a transaction use one numbering
   ([why](Segment-Positions.md#43-why-edifabrics-way)).
-- Every issue from a claim or a service line names its claim (CLM01), in `ValidationIssue.ClaimId`.
+- Every issue from a claim or a service line names its claim (CLM01), in `ValidationIssue.PatientControlNumber`.
 
 ## Deferred
 

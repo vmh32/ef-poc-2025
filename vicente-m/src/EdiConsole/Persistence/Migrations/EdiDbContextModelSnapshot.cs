@@ -18,7 +18,7 @@ namespace EdiConsole.Persistence.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "8.0.33")
+                .HasAnnotation("ProductVersion", "10.0.15")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -58,7 +58,7 @@ namespace EdiConsole.Persistence.Migrations
                         .HasMaxLength(9)
                         .HasColumnType("nvarchar(9)");
 
-                    b.ComplexProperty<Dictionary<string, object>>("BillingProvider", "EdiConsole.Domain.Claims.Claim.BillingProvider#BillingProvider", b1 =>
+                    b.ComplexProperty(typeof(Dictionary<string, object>), "BillingProvider", "EdiConsole.Domain.Claims.Claim.BillingProvider#BillingProvider", b1 =>
                         {
                             b1.IsRequired();
 
@@ -72,7 +72,7 @@ namespace EdiConsole.Persistence.Migrations
                                 .HasMaxLength(50)
                                 .HasColumnType("nvarchar(50)");
 
-                            b1.ComplexProperty<Dictionary<string, object>>("Address", "EdiConsole.Domain.Claims.Claim.BillingProvider#BillingProvider.Address#Address", b2 =>
+                            b1.ComplexProperty(typeof(Dictionary<string, object>), "Address", "EdiConsole.Domain.Claims.Claim.BillingProvider#BillingProvider.Address#Address", b2 =>
                                 {
                                     b2.IsRequired();
 
@@ -97,7 +97,7 @@ namespace EdiConsole.Persistence.Migrations
                                         .HasColumnType("nvarchar(2)");
                                 });
 
-                            b1.ComplexProperty<Dictionary<string, object>>("Name", "EdiConsole.Domain.Claims.Claim.BillingProvider#BillingProvider.Name#PartyName", b2 =>
+                            b1.ComplexProperty(typeof(Dictionary<string, object>), "Name", "EdiConsole.Domain.Claims.Claim.BillingProvider#BillingProvider.Name#PartyName", b2 =>
                                 {
                                     b2.IsRequired();
 
@@ -116,7 +116,7 @@ namespace EdiConsole.Persistence.Migrations
                                 });
                         });
 
-                    b.ComplexProperty<Dictionary<string, object>>("Patient", "EdiConsole.Domain.Claims.Claim.Patient#Patient", b1 =>
+                    b.ComplexProperty(typeof(Dictionary<string, object>), "Patient", "EdiConsole.Domain.Claims.Claim.Patient#Patient", b1 =>
                         {
                             b1.IsRequired();
 
@@ -132,7 +132,7 @@ namespace EdiConsole.Persistence.Migrations
                                 .HasMaxLength(2)
                                 .HasColumnType("nvarchar(2)");
 
-                            b1.ComplexProperty<Dictionary<string, object>>("Name", "EdiConsole.Domain.Claims.Claim.Patient#Patient.Name#PartyName", b2 =>
+                            b1.ComplexProperty(typeof(Dictionary<string, object>), "Name", "EdiConsole.Domain.Claims.Claim.Patient#Patient.Name#PartyName", b2 =>
                                 {
                                     b2.IsRequired();
 
@@ -151,7 +151,7 @@ namespace EdiConsole.Persistence.Migrations
                                 });
                         });
 
-                    b.ComplexProperty<Dictionary<string, object>>("Payer", "EdiConsole.Domain.Claims.Claim.Payer#Payer", b1 =>
+                    b.ComplexProperty(typeof(Dictionary<string, object>), "Payer", "EdiConsole.Domain.Claims.Claim.Payer#Payer", b1 =>
                         {
                             b1.IsRequired();
 
@@ -166,7 +166,7 @@ namespace EdiConsole.Persistence.Migrations
                                 .HasColumnType("nvarchar(80)");
                         });
 
-                    b.ComplexProperty<Dictionary<string, object>>("Subscriber", "EdiConsole.Domain.Claims.Claim.Subscriber#Subscriber", b1 =>
+                    b.ComplexProperty(typeof(Dictionary<string, object>), "Subscriber", "EdiConsole.Domain.Claims.Claim.Subscriber#Subscriber", b1 =>
                         {
                             b1.IsRequired();
 
@@ -195,7 +195,7 @@ namespace EdiConsole.Persistence.Migrations
                                 .HasMaxLength(1)
                                 .HasColumnType("nvarchar(1)");
 
-                            b1.ComplexProperty<Dictionary<string, object>>("Address", "EdiConsole.Domain.Claims.Claim.Subscriber#Subscriber.Address#Address", b2 =>
+                            b1.ComplexProperty(typeof(Dictionary<string, object>), "Address", "EdiConsole.Domain.Claims.Claim.Subscriber#Subscriber.Address#Address", b2 =>
                                 {
                                     b2.IsRequired();
 
@@ -220,7 +220,7 @@ namespace EdiConsole.Persistence.Migrations
                                         .HasColumnType("nvarchar(2)");
                                 });
 
-                            b1.ComplexProperty<Dictionary<string, object>>("Name", "EdiConsole.Domain.Claims.Claim.Subscriber#Subscriber.Name#PartyName", b2 =>
+                            b1.ComplexProperty(typeof(Dictionary<string, object>), "Name", "EdiConsole.Domain.Claims.Claim.Subscriber#Subscriber.Name#PartyName", b2 =>
                                 {
                                     b2.IsRequired();
 
@@ -445,6 +445,10 @@ namespace EdiConsole.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(2000)
                         .HasColumnType("nvarchar(2000)");
+
+                    b.Property<string>("PatientControlNumber")
+                        .HasMaxLength(38)
+                        .HasColumnType("nvarchar(38)");
 
                     b.Property<string>("Segment")
                         .HasMaxLength(3)

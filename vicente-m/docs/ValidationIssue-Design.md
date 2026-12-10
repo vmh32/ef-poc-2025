@@ -91,6 +91,7 @@ tree.
 | `Id` | `bigint`, identity | ● | ● | ● |
 | `IngestedFileId` | `bigint`, FK → `IngestedFiles` | ● its file | ● its file | ● its file |
 | `TransactionSetControlNumber` | `nvarchar(9)`, nullable | ● ST02 | ↓ ST02 | ↓ ST02 |
+| `PatientControlNumber` | `nvarchar(38)`, nullable | — | — | — |
 | `Segment` | `nvarchar(3)`, nullable | — | ● `Name` | ↓ its segment's `Name` |
 | `SegmentPosition` | `int`, nullable | — | ● `Position` | ↓ its segment's `Position` |
 | `LoopId` | `nvarchar(50)`, nullable | — | ● `LoopId` (`""` → null) | ↓ its segment's `LoopId` |
@@ -100,6 +101,10 @@ tree.
 | **Rows per node** | | one per code in `Codes` | one per code in `Codes`: **none** if it has no codes | one |
 
 ● filled from this level · ↓ copied down from the parent · — null
+
+`PatientControlNumber` is the claim's CLM01, as on `Claims`. EdiFabric's rows leave it null: its error objects don't
+name the claim. Our own rules fill it when the issue is inside a claim or one of its service lines (see
+[Where an issue points](Phase%203%20Plan.md#where-an-issue-points)).
 
 The code that flattens the tree is `ToIssues` in [`EdiFabricValidator`](../src/EdiConsole/Validation/EdiFabricValidator.cs), with
 one `foreach` per level. A file's `ErrorCount` ([`IngestedFile`](../src/EdiConsole/Domain/Tracking/IngestedFile.cs)) is its number of rows.

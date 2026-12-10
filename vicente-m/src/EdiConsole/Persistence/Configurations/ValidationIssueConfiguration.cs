@@ -12,6 +12,7 @@ internal sealed class ValidationIssueConfiguration : IEntityTypeConfiguration<Va
         builder.ToTable("ValidationIssues");
 
         builder.Property(i => i.TransactionSetControlNumber).HasMaxLength(9);       // ST02
+        builder.Property(i => i.PatientControlNumber).HasMaxLength(38);             // CLM01, as on Claims
         builder.Property(i => i.Segment).HasMaxLength(3);                           // e.g. NM1
         builder.Property(i => i.LoopId).HasMaxLength(50);
         builder.Property(i => i.Code).HasMaxLength(100);

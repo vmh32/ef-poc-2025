@@ -273,7 +273,7 @@ the loop class's name: `Loop_2400_837P` gives `2400`). The code is in the plan, 
 Say claim 1000A's line pointed to diagnoses 1 and 3 (`SV1*HC:99213*140*UN*1***1:3`), while the claim has only one.
 The pointer rule's issue would be:
 
-| `Segment` | `SegmentPosition` | `LoopId` | `ElementPosition` | `ClaimId` | `Message` |
+| `Segment` | `SegmentPosition` | `LoopId` | `ElementPosition` | `PatientControlNumber` | `Message` |
 |---|---|---|---|---|---|
 | `SV1` | `24` | `2400` | `7` | `1000A` | `SV107-2: points to diagnosis 3, which the claim doesn't have.` |
 
