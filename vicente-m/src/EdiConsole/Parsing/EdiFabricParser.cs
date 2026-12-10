@@ -1,3 +1,4 @@
+using EdiFabric.Core.ErrorCodes;
 using EdiFabric.Core.Model.Edi;
 using EdiFabric.Core.Model.Edi.ErrorContexts;
 using EdiFabric.Core.Model.Edi.X12;
@@ -22,7 +23,8 @@ namespace EdiConsole.Parsing;
 /// is validated.
 /// </para>
 /// <para>
-/// The license must be set before the first read (Program.cs does it at startup).
+/// The license must be set before the first read (Program.cs does it at startup). Without it, or with a wrong key,
+/// creating the reader throws <c>LicenseException</c>, so the file fails and is tried again on the next run.
 /// </para>
 /// </remarks>
 public sealed class EdiFabricParser(ILogger<EdiFabricParser> logger) : IEdiParser
@@ -43,13 +45,33 @@ public sealed class EdiFabricParser(ILogger<EdiFabricParser> logger) : IEdiParse
         while (await reader.ReadAsync(cancellationToken))       // an empty file returns nothing at all
         {
             logger.ItemRead(reader.Item?.GetType().Name ?? "null", ControlNumberOf(reader.Item));
+            if (reader.Item is ReaderErrorContext error)         // kept as a problem in X12 terms; the reader's words go here
+            {
+                ThrowIfNotAboutTheFile(error, cancellationToken);
+                logger.ReaderStopped(error.ReaderErrorCode.ToString(), error.MessageErrorContext?.ControlNumber, error.Message);
+            }
             if (!file.Add(reader.Item))                          // kept as a problem, but the reader did something we didn't plan for
                 logger.UnexpectedItem(reader.Item?.GetType().Name ?? "null");
-            if (reader.Item is ReaderErrorContext error)         // kept as a problem in X12 terms; the reader's words go here
-                logger.ReaderStopped(error.ReaderErrorCode.ToString(), error.MessageErrorContext?.ControlNumber, error.Message);
         }
 
         return file.Build();
+    }
+
+    /// <summary>
+    /// Throws for a reader error that doesn't say the file is wrong: <c>Canceled</c> (our cancellation),
+    /// <c>DemoVersion</c> (our license) or <c>Unknown</c> (the reader's own failure). Stored as <c>Unreadable</c>, the
+    /// file would stay rejected for a reason that isn't the sender's, and a later run would skip it as a duplicate.
+    /// Thrown, it fails instead: nothing of it is saved, and the next run tries it again.
+    /// </summary>
+    public static void ThrowIfNotAboutTheFile(ReaderErrorContext error, CancellationToken cancellationToken)
+    {
+        if (error.ReaderErrorCode is not (ReaderErrorCode.Canceled or ReaderErrorCode.DemoVersion or ReaderErrorCode.Unknown))
+            return;
+
+        cancellationToken.ThrowIfCancellationRequested();       // Ctrl+C: the run stops as "Cancelled."
+        throw new InvalidOperationException(
+            $"EdiFabric's reader stopped with {error.ReaderErrorCode}, which doesn't say the file is wrong: {error.Message}",
+            error.Exception);
     }
 
     // For the log only: the control number that identifies an item, when it has one.

@@ -124,7 +124,7 @@ public sealed class ParsedFileBuilder
             ReaderErrorCode.InvalidInterchangeContent =>                                       // e.g. an ST with no GS
                 $"{what} can't be read: an interchange holds content outside a functional group (GS…GE).",
             ReaderErrorCode.ImproperEndOfFile => $"{what} can't be read: it ends before it's complete.",
-            _ => $"{what} can't be read.",                 // Unknown, DemoVersion, Canceled: not about the file's X12
+            _ => $"{what} can't be read.",                 // a new code; the parser fails the file for the codes about us
         };
     }
 
