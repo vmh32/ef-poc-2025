@@ -267,8 +267,14 @@ transaction, and `Issue` looks the object up in it.
 ### 4.2 The index counts the tree, like `IsValid`
 
 The index visits the tree as section 2.2 describes: properties in `[Pos]` order, depth first, ST = 1. For each
-segment object it records the segment's ID (from its class's `[Segment]` attribute), its position, and its loop (from
-the loop class's name: `Loop_2400_837P` gives `2400`). The code is in the plan, under "Where an issue points".
+segment object it records the segment's ID (from its class's `[Segment]` attribute), its position, and its loop.
+
+The loop's ID comes from the loop class's `[Group]` attribute, as `IsValid` names loops:
+`[Group(typeof(CLM_ClaimInformation_3), "2300")]` gives `2300`. Without that second argument, it's the ID of the
+segment that opens the loop. The class name can't be trusted for it: the 834's `Loop_2310_834` is loop `2310A`.
+
+The code is [`SegmentIndex`](../src/EdiConsole/Validation/Transactions/SegmentIndex.cs); nothing in it is specific to
+the 837P.
 
 Say claim 1000A's line pointed to diagnoses 1 and 3 (`SV1*HC:99213*140*UN*1***1:3`), while the claim has only one.
 The pointer rule's issue would be:
@@ -332,7 +338,11 @@ EdiFabric's template follows the guide's order. For the loops, the IDs show it (
   EdiFabric 11.1.0 and validated at SNIP 4. Every position `IsValid` reported equals a count of the tree in `[Pos]`
   order, and the sample's 41 positions equal the file's. This was a scratch program, not in the repository.
 - **The index:** the plan's `SegmentIndex` code, run on a test tree with all 8,705 segment slots of the 837P filled,
-  numbers them in the same order as that count. Plan step 2 adds a test that the index gives the positions `IsValid`
-  reports.
+  numbers them in the same order as that count.
+- **The index against `IsValid`:**
+  [SegmentIndexTests](../tests/EdiConsole.Tests/Validation/Transactions/SegmentIndexTests.cs) fills every slot of the
+  template (8,705 segments, every element empty) and validates it at SNIP 2, where `IsValid` reports 8,653 of them.
+  For each, the index gives the same position, ID and loop. The same test runs every transaction in the HIPAA
+  templates, in each version EdiFabric ships (20 classes: 837P, 837I, 837D, 835, 834, 820, 270, 271, 276, 277, 278).
 - **The template:** the `[Pos]` and `[All]` attributes, read by reflection on EdiFabric.Templates.Hipaa 3.0.1.
 - **A missing segment:** [MissingSegmentTests](../tests/EdiConsole.Tests/InterestingThingsAboutEdiFabric/MissingSegmentTests.cs).

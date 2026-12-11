@@ -347,53 +347,8 @@ before DMG (N4, N3 or NM1) as `after`. As in EdiFabric's rows, the component goe
 ([ValidationIssue-Design](ValidationIssue-Design.md)).
 
 The positions come from a `SegmentIndex`, built once per transaction before the walk. It counts the tree's segments
-in template order, which is how `IsValid` numbers its errors:
-
-```csharp
-// Every segment of a transaction, numbered from ST = 1 in template order, with its ID and loop. It's the count
-// IsValid uses for its errors, so our positions and EdiFabric's agree. Built once per transaction, before the walk.
-public sealed class SegmentIndex
-{
-    private static readonly ConcurrentDictionary<Type, PropertyInfo[]> PropertiesByType = new();
-    private readonly Dictionary<object, (string Id, int Position, string Loop)> _segments =
-        new(ReferenceEqualityComparer.Instance);
-
-    public SegmentIndex(TS837P transaction) => Visit(transaction, loop: "");
-
-    public (string Id, int Position, string Loop) this[object segment] => _segments[segment];
-
-    private void Visit(object node, string loop)
-    {
-        var type = node.GetType();
-        var segment = type.GetCustomAttributesData().FirstOrDefault(a => a.AttributeType == typeof(SegmentAttribute));
-        if (segment is not null)                                          // a segment: number it
-        {
-            var id = segment.ConstructorArguments.FirstOrDefault().Value as string ?? type.Name;   // "NM1"
-            _segments[node] = (id, _segments.Count + 1, loop);
-            return;
-        }
-        if (type.Name.StartsWith("Loop_"))
-            loop = type.Name.Split('_')[1];                               // Loop_2010BA_837P -> "2010BA"
-        foreach (var property in PropertiesByType.GetOrAdd(type, InTemplateOrder))
-            switch (property.GetValue(node))                              // a loop, an All group or the transaction
-            {
-                case IList list:
-                    foreach (var item in list)
-                        if (item is not null) Visit(item, loop);
-                    break;
-                case { } child:
-                    Visit(child, loop);
-                    break;
-            }
-    }
-
-    // A type's [Pos] properties, in order.
-    private static PropertyInfo[] InTemplateOrder(Type type) => type.GetProperties()
-        .Where(p => p.GetCustomAttribute<PosAttribute>() is not null)
-        .OrderBy(p => p.GetCustomAttribute<PosAttribute>()!.Pos)
-        .ToArray();
-}
-```
+in template order, which is how `IsValid` numbers its errors. The code:
+[`SegmentIndex`](../src/EdiConsole/Validation/Transactions/SegmentIndex.cs).
 
 On a file in the guide's order, these positions are the file's. Two cases shift them, for EdiFabric's rows and ours
 alike:
