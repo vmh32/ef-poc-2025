@@ -57,128 +57,32 @@ the transaction                      → TransactionScope: no rule planned yet
 
 - **Rules never loop over the transaction.** A rule gets one scope, and climbs up through `Parent` when it needs a
   higher level: the SV107 rule reads its claim's HI that way.
-- **Claims sit in two places:** under the subscriber, or under a dependent (2000C). The walk visits both, so no rule
-  has to remember.
+- **Claims sit in two places:** under the subscriber, or under a dependent (2000C). The walk visits both, the
+  subscriber's own claims first, as in the file, so no rule has to remember.
 - **The level and the gate are checked once per transaction**, before the walk, for each scope's rules.
 - **A partner's list runs at the level of its element**, for example SBR09 at the subscriber.
 
-In code, the walk is one class, written once. Each list of rules comes from DI; the scopes are defined under "A rule"
-below. The validator builds the scope the walk starts from, once per transaction:
+In code, the walk is one class, written once:
+[`TransactionWalk`](../src/EdiConsole/Validation/Transactions/TransactionWalk.cs). Each list of rules comes from DI; the
+scopes are described under "A rule" below. The validator builds the scope the walk starts from, once per transaction:
 
 ```csharp
 var scope = new TransactionScope(transaction, isa, gs, ReportedMissing(result), new SegmentIndex(transaction));
-```
-
-```csharp
-public sealed class TransactionWalk(
-    IEnumerable<IValidationRule<TransactionScope>> transactionRules,
-    IEnumerable<IValidationRule<BillingProviderScope>> billingProviderRules,
-    IEnumerable<IValidationRule<SubscriberScope>> subscriberRules,
-    IEnumerable<IValidationRule<ClaimScope>> claimRules,
-    IEnumerable<IValidationRule<ServiceLineScope>> serviceLineRules)
-{
-    public List<ValidationIssue> Run(TransactionScope transaction, byte level, bool structuralError)
-    {
-        var issues = new List<ValidationIssue>();
-        var forTransaction = Active(transactionRules);            // level and gate: checked once per transaction
-        var forBillingProvider = Active(billingProviderRules);
-        var forSubscriber = Active(subscriberRules);
-        var forClaim = Active(claimRules);
-        var forServiceLine = Active(serviceLineRules);
-
-        RunAll(forTransaction, transaction);
-        foreach (var loop2000A in transaction.Loop.Loop2000A ?? [])     // a damaged tree can lack any loop
-        {
-            var billingProvider = new BillingProviderScope(transaction, loop2000A);
-            RunAll(forBillingProvider, billingProvider);
-            foreach (var loop2000B in loop2000A.Loop2000B ?? [])
-            {
-                var subscriber = new SubscriberScope(billingProvider, loop2000B);
-                RunAll(forSubscriber, subscriber);
-                foreach (var claim in ClaimsOf(subscriber))
-                {
-                    RunAll(forClaim, claim);
-                    foreach (var loop2400 in claim.Loop.Loop2400 ?? [])
-                        RunAll(forServiceLine, new ServiceLineScope(claim, loop2400));
-                }
-            }
-        }
-        return issues;
-
-        IValidationRule<T>[] Active<T>(IEnumerable<IValidationRule<T>> rules) => rules
-            .Where(r => r.SnipLevel is null || r.SnipLevel <= level)             // its SNIP level applies
-            .Where(r => !(structuralError && r.SkipOnStructuralError))            // and the gate lets it through
-            .ToArray();
-
-        void RunAll<T>(IValidationRule<T>[] rules, T scope)
-        {
-            foreach (var rule in rules)
-                issues.AddRange(rule.Check(scope));
-        }
-    }
-
-    // Claims sit under the subscriber (2000B) or under one of its dependents (2000C).
-    private static IEnumerable<ClaimScope> ClaimsOf(SubscriberScope subscriber)
-    {
-        foreach (var loop2300 in subscriber.Loop.Loop2300 ?? [])
-            yield return new ClaimScope(subscriber, null, loop2300);
-        foreach (var loop2000C in subscriber.Loop.Loop2000C ?? [])
-            foreach (var loop2300 in loop2000C.Loop2300 ?? [])
-                yield return new ClaimScope(subscriber, loop2000C, loop2300);
-    }
-}
 ```
 
 The envelope works the same way, with two scopes: the interchange (ISA…IEA) and each group (GS…GE).
 
 ### A rule
 
-```csharp
-public interface IValidationRule<in TScope>
-{
-    byte? SnipLevel { get; }                       // 1–7; null = policy, which runs at every level
-    bool SkipOnStructuralError => true;            // the gate; false for one value against a list
-    IEnumerable<ValidationIssue> Check(TScope scope);
-}
+A rule implements [`IValidationRule<TScope>`](../src/EdiConsole/Validation/IValidationRule.cs): its SNIP level (1–7,
+or null for a policy rule, which runs at every level), whether the gate skips it (`SkipOnStructuralError`: true unless
+it checks one value against a list), and `Check(scope)`.
 
-// What every scope gives the Issue helper ("Where an issue points"): its transaction, and its claim, if it's in one.
-public interface IScope
-{
-    TransactionScope Transaction { get; }
-    string? PatientControlNumber => null;          // CLM01
-}
-
-// One scope per level: the object at that level (Loop), its parent, and shortcuts to the levels above.
-// ReportedMissing: the segments IsValid reported missing in this transaction, as labels such as "2300 HI".
-// Segments: every segment of the transaction, numbered as IsValid numbers them.
-public sealed record TransactionScope(TS837P Loop, ISA Isa, GS Gs, IReadOnlySet<string> ReportedMissing,
-    SegmentIndex Segments) : IScope
-{
-    public TransactionScope Transaction => this;
-}
-public sealed record BillingProviderScope(TransactionScope Parent, Loop_2000A_837P Loop) : IScope
-{
-    public TransactionScope Transaction => Parent;
-}
-public sealed record SubscriberScope(BillingProviderScope Parent, Loop_2000B_837P Loop) : IScope
-{
-    public TransactionScope Transaction => Parent.Transaction;
-}
-// Patient: the dependent (2000C) the claim is for; null when the subscriber is the patient.
-public sealed record ClaimScope(SubscriberScope Parent, Loop_2000C_837P? Patient, Loop_2300_837P Loop) : IScope
-{
-    public SubscriberScope Subscriber => Parent;
-    public TransactionScope Transaction => Parent.Transaction;
-    public string? PatientControlNumber => Loop.CLM_ClaimInformation?.PatientControlNumber_01;
-}
-public sealed record ServiceLineScope(ClaimScope Parent, Loop_2400_837P Loop) : IScope
-{
-    public ClaimScope Claim => Parent;
-    public SubscriberScope Subscriber => Parent.Subscriber;
-    public TransactionScope Transaction => Parent.Transaction;
-    public string? PatientControlNumber => Parent.PatientControlNumber;
-}
-```
+The scopes are records, one per level, in [Validation/Transactions](../src/EdiConsole/Validation/Transactions/). Each
+holds the loop at its level (`Loop`), its parent, and shortcuts to the levels above (`scope.Claim`,
+`scope.Subscriber`, `scope.Transaction`). `TransactionScope` also holds the envelope's ISA and GS, the segments
+`IsValid` reported missing (`ReportedMissing`, as labels such as "2300 HI") and the transaction's `SegmentIndex`
+(`Segments`). A claim's scope, and its lines', give the claim's CLM01 to the issue helpers.
 
 A simple rule, from step 3. It has no loop: it checks the one subscriber it's given.
 
@@ -301,45 +205,13 @@ levels, so its rule implements both `IValidationRule<ClaimScope>` and `IValidati
 
 An issue points at its segment the way `IsValid` points at its errors: the segment's ID, its position in the
 transaction (ST is 1), its loop and the element. It also names what it's about: the transaction (ST02) and, in a claim
-or one of its lines, the claim (CLM01). A rule passes the segment object, and the helper fills in the rest:
+or one of its lines, the claim (CLM01). A rule passes the segment object, and a helper in
+[`ScopeIssues`](../src/EdiConsole/Validation/Transactions/ScopeIssues.cs) fills in the rest:
 
-```csharp
-public static class ScopeIssues
-{
-    // A segment that is there: its ID, position and loop come from the index, e.g. "SV107-2" in claim "1000A".
-    public static ValidationIssue Issue(this IScope scope, object segment, int element, string code, string message,
-        int component = 0)
-    {
-        var (id, position, loop) = scope.Transaction.Segments[segment];
-        var location = component > 0 ? $"{id}{element:00}-{component}" : $"{id}{element:00}";
-        return new ValidationIssue
-        {
-            TransactionSetControlNumber = scope.Transaction.Loop.ST.TransactionSetControlNumber_02,
-            PatientControlNumber = scope.PatientControlNumber,
-            Segment = id,
-            SegmentPosition = position,
-            LoopId = loop.Length > 0 ? loop : null,
-            ElementPosition = element,
-            Code = code,
-            Message = $"{location}: {message}",
-        };
-    }
-
-    // A segment that isn't there: the position right after the one it follows, as IsValid gives a missing segment
-    // (a claim's HI at 22 when its CLM is at 21).
-    public static ValidationIssue Missing(this IScope scope, string segmentId, string loopId, object after,
-        string code, string message) => new()
-    {
-        TransactionSetControlNumber = scope.Transaction.Loop.ST.TransactionSetControlNumber_02,
-        PatientControlNumber = scope.PatientControlNumber,
-        Segment = segmentId,
-        SegmentPosition = scope.Transaction.Segments[after].Position + 1,
-        LoopId = loopId,
-        Code = code,
-        Message = message,
-    };
-}
-```
+- `scope.Issue(segment, element, …)`, for a segment that is there: its ID, position and loop come from the index.
+- `scope.Missing(segmentId, loopId, after, …)`, for a segment that isn't: the position right after the segment it
+  follows, as `IsValid` gives a missing segment (a claim's HI at 22 when its CLM is at 21). A test checks these
+  positions against the ones `IsValid` reports.
 
 For example, the SV107 rule's issue reads "SV107-2: points to diagnosis 3, which the claim doesn't have.", with the
 claim's CLM01, the SV1's position and loop `2400`. The DMG rule uses `Missing`, with the subscriber's last segment
