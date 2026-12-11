@@ -8,14 +8,19 @@ using Microsoft.Extensions.Logging;
 namespace EdiConsole.Validation;
 
 /// <summary>
-/// <see cref="ITransactionValidator"/> on EdiFabric's <c>IsValid</c>, which covers SNIP levels 1–4.
-/// Levels 5–7 (code sets, line of service, trading partner) are our own rules, added in Phase 3.
+/// Runs EdiFabric's <c>IsValid</c> on one 837P transaction set, which covers SNIP levels 1–4, and reads its result for
+/// <see cref="Transactions.TransactionValidator"/>: the issues, and what our rules need before they run.
 /// </summary>
 /// <remarks>
 /// <para>
 /// EdiFabric reports a tree: the transaction (message-level codes, e.g. SegmentsCountNotMatching), its segments
 /// (e.g. PRV at position 22: UnexpectedSegment) and their data elements (e.g. SBR08: InvalidCodeValue).
 /// It is flattened into one <see cref="ValidationIssue"/> row per error, keeping the segment, position and loop.
+/// </para>
+/// <para>
+/// The same errors tell our rules how to run. A segment error other than RequiredSegmentMissing is a structural error
+/// (<see cref="HasStructuralError"/>), which closes the gate. The missing segments are passed on as labels such as
+/// "2300 HI", so a rule doesn't report what <c>IsValid</c> already has.
 /// </para>
 /// <para>
 /// Parse errors found while reading (an 837P with <c>HasErrors</c>) are reported here too: <c>IsValid</c> includes them.
@@ -32,12 +37,15 @@ namespace EdiConsole.Validation;
 /// failed inside EdiFabric stays in the log.
 /// </para>
 /// </remarks>
-public sealed class EdiFabricValidator(ILogger<EdiFabricValidator> logger) : ITransactionValidator
+public sealed class EdiFabricValidator(ILogger<EdiFabricValidator> logger)
 {
     /// <summary>The code of the issue stored when <c>IsValid</c> throws.</summary>
     public const string NotValidatedCode = "NotValidated";
 
-    public IReadOnlyList<ValidationIssue> Validate(TS837P transaction, byte snipLevel)
+    private static readonly IReadOnlySet<string> NoneMissing = new HashSet<string>();
+
+    /// <summary>Runs <c>IsValid</c> at <paramref name="snipLevel"/>, 1–4.</summary>
+    public EdiFabricResult Validate(TS837P transaction, byte snipLevel)
     {
         var settings = new ValidationSettings { ValidationLevel = ToValidationLevel(snipLevel) };
         var st02 = transaction.ST?.TransactionSetControlNumber_02;
@@ -51,14 +59,35 @@ public sealed class EdiFabricValidator(ILogger<EdiFabricValidator> logger) : ITr
         catch (Exception ex)                                    // EdiFabric's own failure, not a finding about the data
         {
             logger.ValidatorFailed(ex, st02, snipLevel);
-            return [NotValidated(st02)];
+            return new EdiFabricResult([NotValidated(st02)], Validated: false, StructuralError: false, ReportedMissing: NoneMissing);
         }
 
         if (valid)
-            return [];
+            return new EdiFabricResult([], Validated: true, StructuralError: false, ReportedMissing: NoneMissing);
 
-        return ToIssues(result, st02 ?? result.ControlNumber);
+        return new EdiFabricResult(ToIssues(result, st02 ?? result.ControlNumber), Validated: true,
+            HasStructuralError(result), ReportedMissing(result));
     }
+
+    /// <summary>
+    /// Whether <c>IsValid</c> found a structural error: any segment error but RequiredSegmentMissing, such as
+    /// UnexpectedSegment or LoopExceedsMaximumUse. Element errors (a wrong value) and the trailer's (SE01, SE02) leave
+    /// the tree as it should be, so they don't count.
+    /// </summary>
+    /// <remarks>
+    /// A missing segment, or a whole loop missing (also reported as RequiredSegmentMissing), doesn't count either: the
+    /// rules check <see cref="EdiFabricResult.ReportedMissing"/> instead, so every other claim is still checked. Any segment
+    /// code a later EdiFabric adds closes the gate, the cautious side: the transaction set is rejected for it anyway.
+    /// </remarks>
+    public static bool HasStructuralError(MessageErrorContext result) =>
+        result.Errors.Any(segment => segment.Codes.Any(code => code != SegmentErrorCode.RequiredSegmentMissing));
+
+    // What IsValid reported missing, from SNIP 2 (the tests' InterestingThingsAboutEdiFabric/MissingSegmentTests), as
+    // labels: its errors name the loop, not the claim. A whole loop missing comes as the loop's ID in its parent's loop.
+    private static IReadOnlySet<string> ReportedMissing(MessageErrorContext result) => result.Errors
+        .Where(segment => segment.Codes.Contains(SegmentErrorCode.RequiredSegmentMissing))
+        .Select(segment => string.IsNullOrEmpty(segment.LoopId) ? segment.Name : $"{segment.LoopId} {segment.Name}")
+        .ToHashSet();
 
     private static ValidationIssue NotValidated(string? st02) => new()
     {

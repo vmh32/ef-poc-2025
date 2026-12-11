@@ -64,11 +64,9 @@ the transaction                      → TransactionScope: no rule planned yet
 
 In code, the walk is one class, written once:
 [`TransactionWalk`](../src/EdiConsole/Validation/Transactions/TransactionWalk.cs). Each list of rules comes from DI; the
-scopes are described under "A rule" below. The validator builds the scope the walk starts from, once per transaction:
-
-```csharp
-var scope = new TransactionScope(transaction, isa, gs, ReportedMissing(result), new SegmentIndex(transaction));
-```
+scopes are described under "A rule" below.
+[`TransactionValidator`](../src/EdiConsole/Validation/Transactions/TransactionValidator.cs) runs `IsValid`, then builds
+the scope the walk starts from, once per transaction.
 
 The envelope works the same way, with two scopes: the interchange (ISA…IEA) and each group (GS…GE).
 
@@ -175,16 +173,17 @@ public sealed class DiagnosisPointerRule : IValidationRule<ServiceLineScope>
 
 The third case looks the segment up in `scope.Transaction.ReportedMissing`, so a missing segment is never silent: if
 `IsValid` didn't report it (at SNIP 1 it reports none), the rule reports what it finds. The set is built once per
-transaction, right after `IsValid`:
+transaction, right after `IsValid`, in [`EdiFabricValidator`](../src/EdiConsole/Validation/EdiFabricValidator.cs). Each
+label names the loop, then what's missing in it:
 
-```csharp
-// In the validator: the segments IsValid reported missing, as labels such as "2300 HI".
-private static IReadOnlySet<string> ReportedMissing(MessageErrorContext? result) =>
-    (result?.Errors ?? [])
-        .Where(e => e.Codes.Contains(SegmentErrorCode.RequiredSegmentMissing))   // only the "missing" errors
-        .Select(e => $"{e.LoopId} {e.Name}")                                       // the loop and the segment
-        .ToHashSet();
-```
+| `IsValid` reports missing | Label | Example |
+|---|---|---|
+| a segment | its loop, then the segment | "2300 HI": a claim's diagnoses |
+| a whole loop | its parent loop, then the loop's ID: its segments aren't listed | "2000B 2010BA": the subscriber's name loop |
+| anything outside a loop | the name alone | "BHT", "1000A" |
+
+So a rule that looks up a segment also looks up its loop: a subscriber with no 2010BA gives "2000B 2010BA", never
+"2010BA NM1".
 
 The labels are per transaction, not per claim, because `IsValid`'s errors give the loop and a position, not the claim.
 That's enough: `IsValid` reports each missing segment once (see
@@ -308,7 +307,7 @@ in "Our rules".
   reports them. For example, if a claim's HI is missing, `IsValid` reports it once, the SV107 pointer rule skips that
   claim's lines, and every other claim is still checked.
 - `ReportedMissing` holds labels such as "2300 HI", per transaction: `IsValid`'s errors name the loop, not the claim,
-  and it reports each missing segment once, from SNIP 2 (see
+  and it reports each missing segment once, from SNIP 2; a whole loop missing is one label, its ID ("2000B 2010BA") (see
   [MissingSegmentTests](../tests/EdiConsole.Tests/InterestingThingsAboutEdiFabric/MissingSegmentTests.cs)).
 - A rule with nothing to judge returns no issues: with no NM1 there's no NM102, so the subscriber ID rule says nothing.
 - A rule that requires a segment reports it missing: "SBR02 `18` → subscriber DMG present" does. (`IsValid` never

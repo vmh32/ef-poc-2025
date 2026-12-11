@@ -7,6 +7,7 @@ using EdiConsole.Persistence;
 using EdiConsole.Sourcing;
 using EdiConsole.Validation;
 using EdiConsole.Validation.Envelope;
+using EdiFabric.Core.Model.Edi.X12;
 using EdiFabric.Framework.Readers;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -28,8 +29,9 @@ namespace EdiConsole.Ingestion;
 /// </para>
 /// <para>
 /// The envelope is judged first: by default, a bad envelope stops the file before any transaction set is validated
-/// (<see cref="IngestionOptions.StopOnEnvelopeIssues"/>). Then each transaction set (ST…SE) is validated through
-/// EdiFabric at SNIP 1–4. Not validated yet: the ISA and GS fields themselves, and SNIP 5–7.
+/// (<see cref="IngestionOptions.StopOnEnvelopeIssues"/>). Then each transaction set (ST…SE) is validated: EdiFabric's
+/// <c>IsValid</c> at SNIP 1–4, then our rules (<see cref="Validation.Transactions.TransactionValidator"/>). Not
+/// validated yet: SNIP 5–7.
 /// </para>
 /// </remarks>
 public sealed class IngestionService(
@@ -101,9 +103,10 @@ public sealed class IngestionService(
 
         // 6. Validate and map each transaction set. Validation goes on after the first invalid one, so a rejection
         // lists every problem in the file, not just the first.
-        IEnumerable<ParsedTransaction> toValidate = stopHere ? [] : parsedFile.Transactions;
+        IEnumerable<(ISA Isa, GS Gs, ParsedTransaction Transaction)> toValidate =
+            stopHere ? [] : parsedFile.TransactionsInEnvelope;
         var transactionCount = 0;
-        foreach (var parsed in toValidate)
+        foreach (var (isa, gs, parsed) in toValidate)
         {
             transactionCount++;
 
@@ -120,7 +123,7 @@ public sealed class IngestionService(
             }
 
             var transaction = parsed.Transaction!;
-            var transactionIssues = validator.Validate(transaction, snipLevel);
+            var transactionIssues = validator.Validate(transaction, isa, gs, snipLevel);
             if (transactionIssues.Count > 0)                                             // invalid: never mapped
             {
                 issues.AddRange(transactionIssues);

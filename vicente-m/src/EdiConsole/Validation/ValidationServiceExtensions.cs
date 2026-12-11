@@ -1,4 +1,5 @@
 using EdiConsole.Validation.Envelope;
+using EdiConsole.Validation.Transactions;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace EdiConsole.Validation;
@@ -18,8 +19,11 @@ public static class ValidationServiceExtensions
         services.AddSingleton<IValidationRule<GroupScope>, UniqueTransactionControlNumberRule>();    // once per group
         services.AddSingleton<IValidationRule<GroupScope>, ImplementationReferenceRule>();           // once per group
 
-        // Each transaction set.
-        services.AddSingleton<ITransactionValidator, EdiFabricValidator>();
+        // Each transaction set: EdiFabric's IsValid, then our rules in one walk. A rule registered as
+        // IValidationRule<ClaimScope> runs once per claim, one as IValidationRule<ServiceLineScope> once per line.
+        services.AddSingleton<ITransactionValidator, TransactionValidator>();
+        services.AddSingleton<EdiFabricValidator>();
+        services.AddSingleton<TransactionWalk>();
 
         return services;
     }

@@ -1,3 +1,5 @@
+using EdiFabric.Core.Model.Edi.X12;
+
 namespace EdiConsole.Parsing;
 
 /// <summary>
@@ -19,6 +21,14 @@ public sealed record ParsedFile(
     bool ReadToEnd)
 {
     /// <summary>Every transaction set in the file, in file order.</summary>
-    public IEnumerable<ParsedTransaction> Transactions =>
-        Interchanges.SelectMany(interchange => interchange.Groups).SelectMany(group => group.Transactions);
+    public IEnumerable<ParsedTransaction> Transactions => TransactionsInEnvelope.Select(item => item.Transaction);
+
+    /// <summary>
+    /// Every transaction set in the file, in file order, with the ISA and GS of the interchange and group it sits in.
+    /// </summary>
+    public IEnumerable<(ISA Isa, GS Gs, ParsedTransaction Transaction)> TransactionsInEnvelope =>
+        from interchange in Interchanges
+        from functionalGroup in interchange.Groups
+        from transaction in functionalGroup.Transactions
+        select (interchange.Isa, functionalGroup.Gs, transaction);
 }

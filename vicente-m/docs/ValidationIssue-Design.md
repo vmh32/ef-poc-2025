@@ -181,9 +181,10 @@ IngestionService.IngestAsync(file)                           Code stored
 │     ├─ from SNIP 2, ST03 not its group's GS08 ............ ImplementationReferenceMismatch
 │     └─ any issue? by default, stop: no transaction is validated or mapped
 │
-├─ Validate the 837P: EdiFabricValidator
-│     ├─ invalid ........................................... EdiFabric's codes (§1–§4)
-│     └─ IsValid throws instead (SNIP 3–4) ................. NotValidated
+├─ Validate the 837P: TransactionValidator
+│     ├─ EdiFabric's IsValid: invalid ...................... EdiFabric's codes (§1–§4)
+│     ├─ IsValid throws instead (SNIP 3–4) ................. NotValidated, and our rules don't run
+│     └─ then our rules, in one walk (none registered yet) . their own codes
 │
 ├─ Map it to claims: ClaimMapper
 │     └─ a value the model needs is missing ................ UnmappableTransaction

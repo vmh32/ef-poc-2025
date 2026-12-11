@@ -1,4 +1,3 @@
-using EdiConsole.Domain.Tracking;
 using EdiConsole.Tests.Support;
 using EdiConsole.Validation;
 using EdiConsole.Validation.Transactions;
@@ -121,21 +120,4 @@ public sealed class TransactionWalkTests
         IValidationRule<ClaimScope>[]? claim = null,
         IValidationRule<ServiceLineScope>[]? serviceLine = null) =>
         new(transaction ?? [], billingProvider ?? [], subscriber ?? [], claim ?? [], serviceLine ?? []);
-
-    // A rule that records every scope it's given and returns one issue describing it.
-    private sealed class FakeRule<TScope>(Func<TScope, string> describe, byte? snipLevel = 4, bool skipOnStructuralError = true)
-        : IValidationRule<TScope>
-    {
-        public List<TScope> Checked { get; } = [];
-
-        public byte? SnipLevel => snipLevel;
-
-        public bool SkipOnStructuralError => skipOnStructuralError;
-
-        public IEnumerable<ValidationIssue> Check(TScope scope)
-        {
-            Checked.Add(scope);
-            return [new ValidationIssue { Code = "Fake", Message = describe(scope) }];
-        }
-    }
 }
